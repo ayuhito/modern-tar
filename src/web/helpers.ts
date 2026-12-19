@@ -195,10 +195,10 @@ export async function unpackTar(
 	return results;
 }
 
-function unpackTarBuffer(
+const unpackTarBuffer = (
 	archive: Uint8Array,
 	options: UnpackOptions,
-): ParsedTarEntryWithData[] {
+): ParsedTarEntryWithData[] => {
 	const unpacker = createUnpacker(options);
 	const strict = options.strict ?? false;
 	const results: ParsedTarEntryWithData[] = [];
@@ -208,56 +208,33 @@ function unpackTarBuffer(
 
 	while (true) {
 		const header = unpacker.readHeader();
-		if (header === undefined) break;
-		if (header === null) {
-			if (strict) throw new Error("Tar archive is truncated.");
-			break;
-		}
+		if (header == null) break;
 
 		const processedHeader = transformHeader(header, options);
-		if (processedHeader === null) {
-			const skipped = unpacker.skipEntry();
-			if (!skipped && strict) throw new Error("Tar archive is truncated.");
-			if (!skipped) break;
-			continue;
-		}
-
-		if (isBodyless(processedHeader)) {
-			const skipped = unpacker.skipEntry();
-			if (!skipped && strict) throw new Error("Tar archive is truncated.");
-
-			results.push({ header: processedHeader });
-			if (!skipped) break;
-			continue;
-		}
-
-		let size = header.size;
-		if (size < 0 || !unpacker.canFinish()) {
-			if (strict) throw new Error("Tar archive is truncated.");
-			size = unpacker.bodyBytes();
-		}
-
-		const data = new Uint8Array(size);
-		let offset = 0;
-		unpacker.streamBody((chunk) => {
-			data.set(chunk, offset);
-			offset += chunk.length;
-			return true;
-		});
-
-		const bodyComplete = unpacker.isBodyComplete();
-		let paddingComplete = true;
-		if (bodyComplete) {
-			paddingComplete = unpacker.skipPadding();
-			if (!paddingComplete && strict) {
-				throw new Error("Tar archive is truncated.");
+		if (processedHeader === null || isBodyless(processedHeader)) {
+			if (processedHeader) results.push({ header: processedHeader });
+		} else {
+			let size = header.size;
+			if (!unpacker.canFinish()) {
+				if (strict) throw new Error("Tar archive is truncated.");
+				size = unpacker.bodyBytes();
 			}
+
+			const data = new Uint8Array(size);
+			let offset = 0;
+			unpacker.streamBody((chunk) => {
+				data.set(chunk, offset);
+				offset += chunk.length;
+				return true;
+			});
+
+			results.push({ header: processedHeader, data });
 		}
 
-		results.push({ header: processedHeader, data });
-		if (!bodyComplete || !paddingComplete) break;
+		// Skip any unread bytes and padding. finish() rejects missing EOF in strict mode.
+		if (!unpacker.skipEntry()) break;
 	}
 
 	unpacker.finish();
 	return results;
-}
+};
