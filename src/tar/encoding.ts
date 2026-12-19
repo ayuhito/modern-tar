@@ -2,47 +2,61 @@ export const encoder = new TextEncoder();
 export const decoder = new TextDecoder();
 
 // Writes a string to the view, truncating if necessary.
-// Assumes the view is zero-filled, so any remaining space is null-padded.
+// Return the sum of bytes written; untouched bytes in the header are zero.
 export function writeString(
 	view: Uint8Array,
 	offset: number,
 	size: number,
 	value?: string,
 ) {
-	if (!value) return;
+	if (!value) return 0;
+	let sum = 0;
 
 	// Copy ASCII directly, but leave Unicode truncation to TextEncoder.
 	for (let i = 0; i < value.length && i < size; i++) {
 		const charCode = value.charCodeAt(i);
 		if (charCode > 0x7f) {
-			encoder.encodeInto(value, view.subarray(offset, offset + size));
-			return;
+			const { written } = encoder.encodeInto(
+				value,
+				view.subarray(offset, offset + size),
+			);
+			// The ASCII prefix is already counted.
+			for (let j = i; j < written; j++) sum += view[offset + j];
+			return sum;
 		}
 		view[offset + i] = charCode;
+		sum += charCode;
 	}
+
+	return sum;
 }
 
-// Writes a number as a zero-padded octal string.
+// Writes zero-padded octal digits and returns the sum of their ASCII bytes.
 export function writeOctal(
 	view: Uint8Array,
 	offset: number,
 	size: number,
 	value?: number,
 ) {
-	if (value === undefined) return;
+	if (value === undefined) return 0;
 	if (!Number.isSafeInteger(value) || value < 0)
 		throw new Error(`Invalid tar number: ${value}`);
 
 	// PAX carries the actual value when the USTAR field overflows.
 	let remaining = value >= 8 ** (size - 1) ? 0 : value;
+	let sum = 0;
 
 	// TAR numeric fields are zero-padded ASCII octal with a final NUL byte. As an
 	// optimization, fill digits right-to-left instead of encoding a padded string.
 	for (let i = offset + size - 2; i >= offset; i--) {
-		view[i] = 48 + (remaining & 7); // 48 is ASCII '0'.
+		const digit = 48 + (remaining & 7); // 48 is ASCII '0'.
+		view[i] = digit;
+		sum += digit;
 		// A shift would discard the high bits of values wider than 32 bits.
 		remaining = Math.floor(remaining / 8);
 	}
+
+	return sum;
 }
 
 // Reads a NUL-terminated string from the view.
