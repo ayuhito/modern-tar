@@ -26,6 +26,37 @@ describe("link security", () => {
 		},
 	);
 
+	it.for(["link", "symlink"] as const)(
+		"validates the final %s destination and target after an in-place map",
+		async (type, { tmpDir }) => {
+			const dest = path.join(tmpDir, "extract");
+			const archive = await packTar([
+				{
+					header: {
+						name: "pkg/dir/entry",
+						type,
+						size: 0,
+						linkname: type === "link" ? "pkg/target" : "../target",
+					},
+				},
+			]);
+			const output = unpackTar(dest, {
+				strip: 1,
+				map(header) {
+					// Moving the symlink up a level changes where its relative target resolves.
+					header.name = "entry";
+					if (type === "link") header.linkname = "../target";
+					return header;
+				},
+			});
+
+			await expect(pipeline(Readable.from([archive]), output)).rejects.toThrow(
+				'"../target" points outside the extraction directory.',
+			);
+			expect(await fs.readdir(dest)).toEqual([]);
+		},
+	);
+
 	describe("hardlink path traversal", () => {
 		it("prevents hardlinks with relative path traversal in target", async ({
 			tmpDir,

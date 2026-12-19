@@ -3,7 +3,7 @@ import { BLOCK_SIZE } from "../../src/tar/constants";
 import { decoder } from "../../src/tar/encoding";
 import { transformHeader } from "../../src/tar/options";
 import { packTar, unpackTar } from "../../src/web";
-import { streamFromChunks } from "../helpers/bytes";
+import { chunkBytes, streamFromChunks } from "../helpers/bytes";
 
 describe("unpack options", () => {
 	it.each([
@@ -22,14 +22,15 @@ describe("unpack options", () => {
 		},
 	);
 
-	it("preserves directory markers after stripping", () => {
-		expect(
-			transformHeader(
-				{ name: "root/path/to/directory", size: 0, type: "directory" },
-				{ strip: 1 },
-			)?.name,
-		).toBe("path/to/directory/");
-	});
+	it.each(["root/dir", "root/dir/", "/root//dir///"])(
+		"keeps exactly one directory marker after stripping %s",
+		(name) => {
+			expect(
+				transformHeader({ name, size: 0, type: "directory" }, { strip: 1 })
+					?.name,
+			).toBe("dir/");
+		},
+	);
 
 	it("applies strip, filter, and map in that order", () => {
 		const calls: string[] = [];
@@ -75,6 +76,38 @@ describe("unpack options", () => {
 		expect(entries).toHaveLength(1);
 		expect(entries[0].header.name).toBe("mapped/keep.txt");
 		expect(decoder.decode(entries[0].data)).toBe("keep");
+	});
+
+	it("keeps body and padding boundaries when callbacks mutate headers in place", async () => {
+		const archive = await packTar([
+			{ header: { name: "pkg/skip", size: 3 }, body: "abc" },
+			{ header: { name: "pkg/keep", size: 4 }, body: "data" },
+			{ header: { name: "pkg/last", size: 2 }, body: "ok" },
+		]);
+		const entries = await unpackTar(
+			streamFromChunks(chunkBytes(archive, 257)),
+			{
+				strict: true,
+				strip: 1,
+				filter(header) {
+					if (header.name !== "skip") return true;
+					header.size = 0;
+					return false;
+				},
+				map(header) {
+					if (header.name === "keep") header.size = BLOCK_SIZE + 1;
+					return header;
+				},
+			},
+		);
+
+		expect(entries[0].header.size).toBe(BLOCK_SIZE + 1);
+		expect(
+			entries.map(({ header, data }) => [header.name, decoder.decode(data)]),
+		).toEqual([
+			["keep", "data"],
+			["last", "ok"],
+		]);
 	});
 
 	it("still rejects truncated filtered bodies in strict mode", async () => {

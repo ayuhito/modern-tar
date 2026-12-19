@@ -73,6 +73,25 @@ describe("resource limits", () => {
 		}
 	});
 
+	it("checks depth after an in-place map adds mixed separators", async ({
+		tmpDir,
+	}) => {
+		const archive = await packTar([{ header: { name: "pkg/file", size: 0 } }]);
+		const output = unpackTar(tmpDir, {
+			strip: 1,
+			maxDepth: 2,
+			map(header) {
+				header.name = `a\\b/${header.name}`;
+				return header;
+			},
+		});
+
+		await expect(pipeline(Readable.from([archive]), output)).rejects.toThrow(
+			"Tar exceeds max specified depth.",
+		);
+		expect(await fs.readdir(tmpDir)).toEqual([]);
+	});
+
 	it("enforces the default maxDepth before writing", async ({ tmpDir }) => {
 		const extractDir = path.join(tmpDir, "default-depth");
 		const name = `${"a/".repeat(1024)}file.txt`;

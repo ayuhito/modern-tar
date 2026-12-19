@@ -45,6 +45,28 @@ describe("path containment", () => {
 			},
 		);
 
+		it.for(["pkg/..\\outside", "pkg/c:..\\outside", "pkg//dir\\../outside"])(
+			"rejects traversal in a stripped PAX path %s before writing",
+			async (name, { tmpDir }) => {
+				const archive = await packTar([
+					{
+						header: { name: "pkg/safe", size: 1, pax: { path: name } },
+						body: "x",
+					},
+				]);
+				const dest = path.join(tmpDir, "extract");
+				const outside = path.join(tmpDir, "outside");
+				await fs.mkdir(dest);
+				await fs.writeFile(outside, "original");
+
+				await expect(
+					pipeline(Readable.from([archive]), unpackTar(dest, { strip: 1 })),
+				).rejects.toThrow("points outside extraction directory");
+				expect(await fs.readFile(outside, "utf8")).toBe("original");
+				expect(await fs.readdir(dest)).toEqual([]);
+			},
+		);
+
 		it("strips absolute paths from files", async ({ tmpDir }) => {
 			const extractDir = path.join(tmpDir, "extract");
 			await fs.mkdir(extractDir, { recursive: true });
