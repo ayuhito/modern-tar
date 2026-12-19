@@ -9,10 +9,10 @@ import {
 	USTAR_SIZE_OFFSET,
 	USTAR_SIZE_SIZE,
 } from "../../src/tar/constants";
-import { createTarHeader } from "../../src/tar/header";
 import { createUnpacker } from "../../src/tar/unpacker";
 import { createTarDecoder, packTar, unpackTar } from "../../src/web";
 import { streamFromChunks } from "../helpers/bytes";
+import { createTarHeader } from "../helpers/packer";
 import { it } from "../helpers/test";
 
 function malformedHeader(type: "file" | "pax-header", digit: string) {

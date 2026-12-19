@@ -6,14 +6,11 @@ import {
 	USTAR_MAX_UID_GID,
 } from "../../src/tar/constants";
 import { decoder, encoder } from "../../src/tar/encoding";
-import {
-	applyOverrides,
-	createTarHeader,
-	parsePax,
-} from "../../src/tar/header";
+import { applyOverrides, parsePax } from "../../src/tar/header";
 import { generatePax } from "../../src/tar/pax";
 import { createUnpacker } from "../../src/tar/unpacker";
 import { packTar, unpackTar } from "../../src/web";
+import { createTarHeader } from "../helpers/packer";
 import { PAX_TAR, UNICODE_TAR } from "../web/fixtures";
 
 describe("PAX format", () => {

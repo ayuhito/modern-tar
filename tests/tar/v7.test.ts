@@ -13,8 +13,8 @@ import {
 	USTAR_VERSION_SIZE,
 } from "../../src/tar/constants";
 import { decoder, writeOctal } from "../../src/tar/encoding";
-import { createTarHeader } from "../../src/tar/header";
 import { unpackTar } from "../../src/web";
+import { createTarHeader } from "../helpers/packer";
 import { V7_TAR } from "../web/fixtures";
 
 describe("V7 compatibility", () => {
