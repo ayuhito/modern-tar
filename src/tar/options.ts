@@ -13,7 +13,7 @@ const stripPath = (p: string, n: number): string => {
 	return p.split("/").filter(Boolean).slice(n).join("/");
 };
 
-// Apply strip, filter, and map options to a header.
+// The parser hands off a fresh header after recording the body size and padding.
 export const transformHeader = (
 	header: TarHeader,
 	options: UnpackOptions,
@@ -21,33 +21,27 @@ export const transformHeader = (
 	const { strip, filter, map } = options;
 	if (!strip && !filter && !map) return header;
 
-	// Shallow copy.
-	const h = { ...header };
-
 	// Strip path components.
 	if (strip && strip > 0) {
-		const newName = stripPath(h.name, strip);
+		const newName = stripPath(header.name, strip);
 		if (!newName) return null; // Path is fully stripped
 
-		h.name =
-			h.type === DIRECTORY && !newName.endsWith("/") ? `${newName}/` : newName;
+		header.name = header.type === DIRECTORY ? `${newName}/` : newName;
 
-		// Strip linknames that are archive-root-relative.
-		//
-		// - Hardlink linknames are relative to the archive root, so they must be stripped.
-		// - Symlink linknames are relative to the entry's parent directory, so only absolute symlinks need stripping.
-		if (h.linkname) {
-			const isAbsolute = h.linkname.startsWith("/");
-			if (isAbsolute || h.type === LINK) {
-				const stripped = stripPath(h.linkname, strip);
-				h.linkname = isAbsolute ? `/${stripped}` : stripped;
+		// Strip hardlink and absolute symlink targets. Relative symlinks
+		// resolve from their parent directory, not the archive root.
+		if (header.linkname) {
+			const isAbsolute = header.linkname.startsWith("/");
+			if (isAbsolute || header.type === LINK) {
+				const stripped = stripPath(header.linkname, strip);
+				header.linkname = isAbsolute ? `/${stripped}` : stripped;
 			}
 		}
 	}
 
-	if (filter?.(h) === false) return null; // Skip filtered entry
+	if (filter?.(header) === false) return null; // Skip filtered entry
 
-	const result = map ? map(h) : h;
+	const result = map ? map(header) : header;
 
 	// Skip entries with empty names, whitespace only names, or paths that would resolve to extraction root.
 	if (
