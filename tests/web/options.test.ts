@@ -10,8 +10,11 @@ describe("unpack options", () => {
 		["a//b/file.txt", "b/file.txt"],
 		["/a/b/file.txt", "b/file.txt"],
 		["a/b/file.txt/", "b/file.txt"],
+		["pkg/dir\\file.txt", "dir\\file.txt"],
+		["C:/pkg/file.txt", "pkg/file.txt"],
+		["pkg\\file.txt", undefined],
 	] as const)(
-		"normalizes empty path components while stripping %s",
+		"strips one nonempty slash-delimited component from %s",
 		(name, expected) => {
 			expect(transformHeader({ name, size: 0 }, { strip: 1 })?.name).toBe(
 				expected,

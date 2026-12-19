@@ -505,6 +505,20 @@ describe("fs path normalization", () => {
 			expect(files).toContain("dir");
 		});
 
+		it("normalizes Windows paths after stripping the archive root", async ({
+			tmpDir,
+		}) => {
+			const archive = await createTarWithEntries([
+				{ header: { name: "pkg/C:\\dir\\file.txt", size: 2 }, body: "ok" },
+			]);
+
+			await pipeline(archive, unpackTar(tmpDir, { strip: 1 }));
+
+			expect(
+				await fs.readFile(path.join(tmpDir, "dir", "file.txt"), "utf8"),
+			).toBe("ok");
+		});
+
 		it("should handle mixed slashes and backslashes universally", async ({
 			tmpDir,
 		}) => {
