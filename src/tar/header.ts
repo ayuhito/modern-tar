@@ -61,6 +61,19 @@ export type HeaderOverrides = Omit<Partial<TarHeader>, "mtime"> & {
 	[key: string]: string | number | Record<string, string> | undefined;
 };
 
+const USTAR_MAGIC = "ustar\0";
+
+// Avoid decoding the same six bytes for each standard header. Other formats
+// need the exact field, including GNU's trailing space.
+const readMagic = (block: Uint8Array) => {
+	for (let i = 0; i < USTAR_MAGIC_SIZE; i++) {
+		if (block[USTAR_MAGIC_OFFSET + i] !== USTAR_MAGIC.charCodeAt(i))
+			return readString(block, USTAR_MAGIC_OFFSET, USTAR_MAGIC_SIZE);
+	}
+
+	return "ustar";
+};
+
 // Creates a USTAR format tar header from a TarHeader object.
 export function createTarHeader(header: TarHeader): Uint8Array {
 	const view = new Uint8Array(BLOCK_SIZE);
@@ -111,7 +124,7 @@ export function createTarHeader(header: TarHeader): Uint8Array {
 		header.linkname,
 	);
 
-	writeString(view, USTAR_MAGIC_OFFSET, USTAR_MAGIC_SIZE, "ustar\0");
+	writeString(view, USTAR_MAGIC_OFFSET, USTAR_MAGIC_SIZE, USTAR_MAGIC);
 	writeString(view, USTAR_VERSION_OFFSET, USTAR_VERSION_SIZE, USTAR_VERSION);
 	writeString(view, USTAR_UNAME_OFFSET, USTAR_UNAME_SIZE, header.uname);
 	writeString(view, USTAR_GNAME_OFFSET, USTAR_GNAME_SIZE, header.gname);
@@ -148,7 +161,7 @@ export function parseUstarHeader(
 
 	if (header.size < 0) throw new Error("Negative tar entry size.");
 
-	const magic = readString(block, USTAR_MAGIC_OFFSET, USTAR_MAGIC_SIZE);
+	const magic = readMagic(block);
 
 	// Both GNU and USTAR formats have uname and gname.
 	if (magic.trim() === "ustar") {
