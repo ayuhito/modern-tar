@@ -6,10 +6,30 @@ import {
 	BLOCK_SIZE,
 	USTAR_CHECKSUM_OFFSET,
 	USTAR_CHECKSUM_SIZE,
+	USTAR_MAX_SIZE,
+	USTAR_MAX_UID_GID,
 } from "../../src/tar/constants";
 import { readOctal } from "../../src/tar/encoding";
+import { createTarHeader } from "../helpers/packer";
 
 describe("tar checksum properties", () => {
+	it("matches the incremental checksum to the encoded header bytes", () =>
+		hegel.test((tc) => {
+			const text = gs.text({ alphabet: "ab/é東京", maxSize: 120 });
+			const block = createTarHeader({
+				name: tc.draw(text),
+				size: tc.draw(gs.integers({ minValue: 0, maxValue: USTAR_MAX_SIZE })),
+				uid: tc.draw(
+					gs.integers({ minValue: 0, maxValue: USTAR_MAX_UID_GID + 1 }),
+				),
+				uname: tc.draw(text),
+				gname: tc.draw(text),
+				mtime: new Date(0),
+			});
+
+			expect(validateChecksum(block)).toBe(true);
+		}));
+
 	it("writes the checksum defined by the TAR header format", () =>
 		hegel.test((tc) => {
 			const block = Uint8Array.from(

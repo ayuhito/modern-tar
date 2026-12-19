@@ -1,5 +1,5 @@
 import { isBodyless } from "./body";
-import { validateChecksum, writeChecksum } from "./checksum";
+import { CHECKSUM_BASE, validateChecksum, writeChecksum } from "./checksum";
 import {
 	BLOCK_SIZE_MASK,
 	DEFAULT_DIR_MODE,
@@ -33,8 +33,6 @@ import {
 	USTAR_UNAME_OFFSET,
 	USTAR_UNAME_SIZE,
 	USTAR_VERSION,
-	USTAR_VERSION_OFFSET,
-	USTAR_VERSION_SIZE,
 } from "./constants";
 import {
 	decoder,
@@ -61,6 +59,7 @@ export type HeaderOverrides = Omit<Partial<TarHeader>, "mtime"> & {
 };
 
 const USTAR_MAGIC = "ustar\0";
+const USTAR_MARKER = USTAR_MAGIC + USTAR_VERSION;
 
 // Avoid decoding the same six bytes for each standard header. Other formats
 // need the exact field, including GNU's trailing space.
@@ -100,38 +99,27 @@ export function writeTarHeader(
 	// Mode has no PAX override.
 	if (mode > 0o7777777) throw new Error(`Invalid tar mode: ${mode}`);
 
-	writeString(view, USTAR_NAME_OFFSET, USTAR_NAME_SIZE, name);
-	writeOctal(view, USTAR_MODE_OFFSET, USTAR_MODE_SIZE, mode);
-	writeOctal(view, USTAR_UID_OFFSET, USTAR_UID_SIZE, header.uid ?? 0);
-	writeOctal(view, USTAR_GID_OFFSET, USTAR_GID_SIZE, header.gid ?? 0);
-	writeOctal(view, USTAR_SIZE_OFFSET, USTAR_SIZE_SIZE, size);
-	writeOctal(
-		view,
-		USTAR_MTIME_OFFSET,
-		USTAR_MTIME_SIZE,
-		Math.floor((header.mtime?.getTime() ?? Date.now()) / 1000),
-	);
-	writeString(
-		view,
-		USTAR_TYPEFLAG_OFFSET,
-		USTAR_TYPEFLAG_SIZE,
-		TYPEFLAG[header.type ?? FILE],
-	);
-	writeString(
-		view,
-		USTAR_LINKNAME_OFFSET,
-		USTAR_LINKNAME_SIZE,
-		header.linkname,
-	);
+	const mtime = Math.floor((header.mtime?.getTime() ?? Date.now()) / 1000);
+	const flag = TYPEFLAG[header.type ?? FILE];
+	const linkname = header.linkname;
 
-	writeString(view, USTAR_MAGIC_OFFSET, USTAR_MAGIC_SIZE, USTAR_MAGIC);
-	writeString(view, USTAR_VERSION_OFFSET, USTAR_VERSION_SIZE, USTAR_VERSION);
-	writeString(view, USTAR_UNAME_OFFSET, USTAR_UNAME_SIZE, header.uname);
-	writeString(view, USTAR_GNAME_OFFSET, USTAR_GNAME_SIZE, header.gname);
-	writeString(view, USTAR_PREFIX_OFFSET, USTAR_PREFIX_SIZE, prefix);
+	// Each writer returns the sum of the bytes it wrote, in header order.
+	const checksum =
+		CHECKSUM_BASE +
+		writeString(view, USTAR_NAME_OFFSET, USTAR_NAME_SIZE, name) +
+		writeOctal(view, USTAR_MODE_OFFSET, USTAR_MODE_SIZE, mode) +
+		writeOctal(view, USTAR_UID_OFFSET, USTAR_UID_SIZE, header.uid ?? 0) +
+		writeOctal(view, USTAR_GID_OFFSET, USTAR_GID_SIZE, header.gid ?? 0) +
+		writeOctal(view, USTAR_SIZE_OFFSET, USTAR_SIZE_SIZE, size) +
+		writeOctal(view, USTAR_MTIME_OFFSET, USTAR_MTIME_SIZE, mtime) +
+		writeString(view, USTAR_TYPEFLAG_OFFSET, USTAR_TYPEFLAG_SIZE, flag) +
+		writeString(view, USTAR_LINKNAME_OFFSET, USTAR_LINKNAME_SIZE, linkname) +
+		writeString(view, USTAR_MAGIC_OFFSET, USTAR_MARKER.length, USTAR_MARKER) +
+		writeString(view, USTAR_UNAME_OFFSET, USTAR_UNAME_SIZE, header.uname) +
+		writeString(view, USTAR_GNAME_OFFSET, USTAR_GNAME_SIZE, header.gname) +
+		writeString(view, USTAR_PREFIX_OFFSET, USTAR_PREFIX_SIZE, prefix);
 
-	// Calculate and write the checksum.
-	writeChecksum(view);
+	writeChecksum(view, checksum);
 
 	return view;
 }
