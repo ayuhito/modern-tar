@@ -25,6 +25,21 @@ describe("USTAR headers", () => {
 		);
 	});
 
+	it("checksums encoded bytes and reads owners up to the field boundary", () => {
+		const header = {
+			name: `${"a".repeat(99)}長`,
+			size: 0,
+			uname: "u".repeat(32),
+			gname: "group-東京",
+		};
+
+		expect(parseUstarHeader(createTarHeader(header), true)).toMatchObject({
+			name: "a".repeat(99),
+			uname: header.uname,
+			gname: header.gname,
+		});
+	});
+
 	it("forces bodyless entry sizes to zero", () => {
 		const parsed = parseUstarHeader(
 			createTarHeader({ name: "directory/", type: "directory", size: 512 }),
