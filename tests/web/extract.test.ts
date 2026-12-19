@@ -5,6 +5,7 @@ import { decoder } from "../../src/tar/encoding";
 import { createTarHeader } from "../../src/tar/header";
 
 import { packTar, unpackTar } from "../../src/web";
+import { streamFromChunks } from "../helpers/bytes";
 import {
 	INCOMPLETE_TAR,
 	MULTI_FILE_TAR,
@@ -100,6 +101,29 @@ describe("unpackTar", () => {
 		expect(link.header.name).toBe("directory-link");
 		expect(link.header.type).toBe("symlink");
 		expect(link.header.linkname).toBe("directory");
+	});
+
+	it("keeps every available byte of a fragmented final file unless strict", async () => {
+		const archive = await packTar([
+			{ header: { name: "first", size: 1 }, body: "a" },
+			{ header: { name: "last", size: 3 }, body: "xyz" },
+		]);
+		const start = 3 * BLOCK_SIZE;
+		const partial = archive.subarray(0, start + 2);
+		const stream = () =>
+			streamFromChunks([
+				partial.subarray(0, start + 1),
+				partial.subarray(start + 1),
+			]);
+
+		const entries = await unpackTar(stream());
+		expect(entries).toEqual(await unpackTar(partial));
+		expect(entries[1].header.size).toBe(3);
+		expect(decoder.decode(entries[1].data)).toBe("xy");
+
+		await expect(unpackTar(stream(), { strict: true })).rejects.toThrow(
+			"Tar archive is truncated.",
+		);
 	});
 
 	it("throws an error for an incomplete archive in strict mode", async () => {

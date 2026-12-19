@@ -2,9 +2,7 @@ import { readFile } from "node:fs/promises";
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 import { describe, expect, it } from "vitest";
-import { decoder } from "../../src/tar/encoding";
 import { createTarDecoder } from "../../src/web";
-import { streamToBuffer } from "../../src/web/stream-utils";
 import { chunkBytes, streamFromChunks } from "../helpers/bytes";
 import { MULTI_FILE_TAR } from "./fixtures";
 
@@ -41,7 +39,7 @@ describe("decoder properties", () => {
 				if (actions[index] === "cancel") {
 					await entry.body.cancel();
 				} else {
-					expect(decoder.decode(await streamToBuffer(entry.body))).toBe(body);
+					expect(await new Response(entry.body).text()).toBe(body);
 				}
 			}
 

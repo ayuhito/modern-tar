@@ -24,23 +24,22 @@ export const concatChunks = (chunks: Uint8Array[], length: number) => {
 	return result;
 };
 
-export const streamToBuffer = async (
+export const readChunks = async (
 	stream: ReadableStream<Uint8Array>,
-): Promise<Uint8Array<ArrayBuffer>> => {
-	const chunks: Uint8Array[] = [];
+	consume: (chunk: Uint8Array) => void,
+) => {
 	const reader = stream.getReader();
-	let totalLength = 0;
 
 	try {
 		while (true) {
 			const { done, value } = await reader.read();
-			if (done) break;
-
-			chunks.push(value);
-			totalLength += value.length;
+			if (done) return;
+			consume(value);
 		}
-
-		return concatChunks(chunks, totalLength);
+	} catch (error) {
+		// A tee can wait for its other branch indefinitely. Preserve the original error.
+		void reader.cancel(error).catch(() => {});
+		throw error;
 	} finally {
 		reader.releaseLock();
 	}

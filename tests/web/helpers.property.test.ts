@@ -1,7 +1,7 @@
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 import { describe, expect, it } from "vitest";
-import { streamToBuffer } from "../../src/web/stream-utils";
+import { packTar, unpackTar } from "../../src/web";
 import { streamFromChunks } from "../helpers/bytes";
 
 describe("web helper properties", () => {
@@ -17,6 +17,10 @@ describe("web helper properties", () => {
 				chunks.flatMap((chunk) => Array.from(chunk)),
 			);
 
-			expect(await streamToBuffer(stream)).toEqual(expected);
+			const archive = await packTar([
+				{ header: { name: "data", size: expected.length }, body: stream },
+			]);
+			const [entry] = await unpackTar(archive, { strict: true });
+			expect(entry.data).toEqual(expected);
 		}));
 });
