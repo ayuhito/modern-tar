@@ -98,11 +98,6 @@ export function createTarDecoder(options: DecoderOptions = {}): {
 		unblock();
 	};
 
-	const truncateOrFinish = () => {
-		if (strict) throw new Error("Tar archive is truncated.");
-		finish();
-	};
-
 	const pump = () => {
 		if (pumping || closed || !controller) return;
 		blocked = false;
@@ -117,44 +112,34 @@ export function createTarDecoder(options: DecoderOptions = {}): {
 
 				if (unpacker.isEntryActive()) {
 					if (sourceEnded && !unpacker.canFinish()) {
-						truncateOrFinish();
+						if (strict) throw new Error("Tar archive is truncated.");
+						finish();
 						break;
 					}
 
-					if (bodyController) {
-						if ((bodyController.desiredSize ?? 1) <= 0) {
-							blocked = true;
-							break;
-						}
+					const body = bodyController;
+					if (!body) {
+						if (!unpacker.skipEntry()) break;
+						continue;
+					}
 
-						const fed = unpacker.streamBody(
-							(c) =>
-								(
-									// biome-ignore lint/style/noNonNullAssertion lint/complexity/noCommaOperator: Checked above and smaller bundle size.
-									bodyController!.enqueue(c),
-									// biome-ignore lint/style/noNonNullAssertion: Checked above.
-									(bodyController!.desiredSize ?? 1) > 0
-								),
-						);
-
-						if (fed === 0 && !unpacker.isBodyComplete()) {
-							if (sourceEnded) truncateOrFinish();
-							break;
-						}
-					} else if (!unpacker.skipEntry()) {
-						if (sourceEnded) truncateOrFinish();
+					if ((body.desiredSize ?? 1) <= 0) {
+						blocked = true;
 						break;
 					}
 
-					// Cleanup.
-					if (unpacker.isBodyComplete()) {
-						closeBody();
+					const fed = unpacker.streamBody((chunk) => {
+						body.enqueue(chunk);
+						return (body.desiredSize ?? 1) > 0;
+					});
 
-						if (!unpacker.skipPadding()) {
-							if (sourceEnded) truncateOrFinish();
-							break;
-						}
+					if (!unpacker.isBodyComplete()) {
+						if (fed === 0) break;
+						continue;
 					}
+
+					closeBody();
+					if (!unpacker.skipPadding()) break;
 				} else {
 					if ((controller.desiredSize ?? 0) < 0) {
 						blocked = true;

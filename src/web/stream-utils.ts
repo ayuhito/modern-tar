@@ -45,6 +45,3 @@ export const streamToBuffer = async (
 		reader.releaseLock();
 	}
 };
-
-export const drain = (stream: ReadableStream<Uint8Array>): Promise<void> =>
-	stream.pipeTo(new WritableStream());

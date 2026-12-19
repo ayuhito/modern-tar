@@ -2,12 +2,11 @@ import { isBodyless, normalizeBody } from "../tar/body";
 import { BLOCK_SIZE } from "../tar/constants";
 import { transformHeader } from "../tar/options";
 import { createTarPacker as createPacker } from "../tar/packer";
-import type { TarHeader, UnpackOptions } from "../tar/types";
+import type { UnpackOptions } from "../tar/types";
 import { createUnpacker } from "../tar/unpacker";
 import {
 	checkChunk,
 	concatChunks,
-	drain,
 	fixedChunk,
 	streamToBuffer,
 } from "./stream-utils";
@@ -173,30 +172,13 @@ export async function unpackTar(
 			const { done, value: entry } = await reader.read();
 			if (done) break;
 
-			let processedHeader: TarHeader | null;
-			try {
-				processedHeader = transformHeader(entry.header, options);
-			} catch (error) {
-				// If filter/map functions throw, cancel the body stream and re-throw.
+			const processedHeader = transformHeader(entry.header, options);
+
+			if (processedHeader === null || isBodyless(processedHeader)) {
+				// Let the decoder skip the remaining bytes without piping them to a sink.
 				await entry.body.cancel();
-				throw error;
-			}
-
-			// Entry is filtered out or stripped, so we drain its body stream.
-			if (processedHeader === null) {
-				await drain(entry.body);
-				continue;
-			}
-
-			// Check if this entry should have no body data
-			const bodyless = isBodyless(processedHeader);
-
-			// For bodyless entries (directories, symlinks, links), drain the body stream and use undefined.
-			if (bodyless) {
-				await drain(entry.body);
-				results.push({ header: processedHeader });
+				if (processedHeader) results.push({ header: processedHeader });
 			} else {
-				// Fully buffer the entry body for files
 				results.push({
 					header: processedHeader,
 					data: await streamToBuffer(entry.body),
