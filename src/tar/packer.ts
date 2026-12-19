@@ -12,7 +12,10 @@ export const createTarPacker = (
 	let finalized = false;
 
 	return {
-		add(header: TarHeader): void {
+		add(
+			header: TarHeader,
+			block: Uint8Array = new Uint8Array(BLOCK_SIZE),
+		): void {
 			if (finalized) throw new Error("No new tar entries after finalize.");
 			if (currentHeader !== null)
 				throw new Error(
@@ -34,7 +37,7 @@ export const createTarPacker = (
 				entry.mtime = new Date(0);
 			}
 
-			writeHeaderBlocks(entry, onData);
+			writeHeaderBlocks(entry, onData, block);
 
 			currentHeader = entry;
 			bytesWritten = 0;

@@ -1,4 +1,5 @@
 import {
+	BLOCK_SIZE,
 	USTAR_GNAME_SIZE,
 	USTAR_MAX_SIZE,
 	USTAR_MAX_UID_GID,
@@ -7,7 +8,7 @@ import {
 	USTAR_UNAME_SIZE,
 } from "./constants";
 import { decoder, encoder } from "./encoding";
-import { createTarHeader } from "./header";
+import { writeTarHeader } from "./header";
 import type { TarHeader } from "./types";
 
 const USTAR_SPLIT_MAX_SIZE = USTAR_PREFIX_SIZE + USTAR_NAME_SIZE + 1;
@@ -99,21 +100,24 @@ export function generatePax(header: TarHeader): {
 			.join(""),
 	);
 
-	const paxHeader = createTarHeader({
-		// We decode like this specifically to ensure no multi-byte chars sneak in
-		// and exceed 100 bytes.
-		name: decoder.decode(
-			encoder.encode(`PaxHeader/${header.name}`).slice(0, 100),
-		),
-		size: paxBody.length,
-		type: "pax-header",
-		mode: 0o644,
-		mtime: header.mtime,
-		uname: header.uname,
-		gname: header.gname,
-		uid: header.uid,
-		gid: header.gid,
-	});
+	const paxHeader = writeTarHeader(
+		{
+			// We decode like this specifically to ensure no multi-byte chars sneak in
+			// and exceed 100 bytes.
+			name: decoder.decode(
+				encoder.encode(`PaxHeader/${header.name}`).slice(0, 100),
+			),
+			size: paxBody.length,
+			type: "pax-header",
+			mode: 0o644,
+			mtime: header.mtime,
+			uname: header.uname,
+			gname: header.gname,
+			uid: header.uid,
+			gid: header.gid,
+		},
+		new Uint8Array(BLOCK_SIZE),
+	);
 
 	return { paxHeader, paxBody };
 }

@@ -12,6 +12,17 @@ const bodyCases: readonly (readonly [string, () => TarEntry["body"]])[] = [
 ];
 
 describe("packTar", () => {
+	it("keeps headers distinct across batches and PAX records", async () => {
+		const entries = Array.from({ length: 257 }, (_, i) => ({
+			header: { name: i === 127 ? "長".repeat(100) : `file-${i}`, size: 0 },
+		}));
+
+		const parsed = await unpackTar(await packTar(entries), { strict: true });
+		expect(parsed.map(({ header }) => header.name)).toEqual(
+			entries.map(({ header }) => header.name),
+		);
+	});
+
 	it("preserves a file header and body", async () => {
 		const mtime = new Date(1_387_580_181_000);
 		const [entry] = await unpackTar(

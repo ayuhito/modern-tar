@@ -1,7 +1,6 @@
 import { isBodyless } from "./body";
 import { validateChecksum, writeChecksum } from "./checksum";
 import {
-	BLOCK_SIZE,
 	BLOCK_SIZE_MASK,
 	DEFAULT_DIR_MODE,
 	DEFAULT_FILE_MODE,
@@ -74,10 +73,11 @@ const readMagic = (block: Uint8Array) => {
 	return "ustar";
 };
 
-// Creates a USTAR format tar header from a TarHeader object.
-export function createTarHeader(header: TarHeader): Uint8Array {
-	const view = new Uint8Array(BLOCK_SIZE);
-
+// Write into a zero-filled 512-byte block reserved for this header.
+export function writeTarHeader(
+	header: TarHeader,
+	view: Uint8Array,
+): Uint8Array {
 	// Entries without a data body (like directories) have a size of 0.
 	const size = isBodyless(header) ? 0 : (header.size ?? 0);
 
@@ -288,8 +288,9 @@ export function getMetaParser(
 export const writeHeaderBlocks = (
 	header: TarHeader,
 	emit: (chunk: Uint8Array) => void,
+	block: Uint8Array,
 ): void => {
-	const base = createTarHeader(header);
+	const base = writeTarHeader(header, block);
 	const pax = generatePax(header);
 	if (pax) {
 		const padding = -pax.paxBody.length & BLOCK_SIZE_MASK;

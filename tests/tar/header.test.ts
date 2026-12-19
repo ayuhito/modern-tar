@@ -1,7 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
-import { createTarHeader, parseUstarHeader } from "../../src/tar/header";
+import { parseUstarHeader } from "../../src/tar/header";
 import { unpackTar } from "../../src/web";
+import { createTarHeader } from "../helpers/packer";
 import { LONG_NAME_TAR, NAME_IS_100_TAR } from "../web/fixtures";
 
 describe("USTAR headers", () => {

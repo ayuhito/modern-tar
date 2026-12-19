@@ -12,6 +12,8 @@ import {
 } from "./stream-utils";
 import type { ParsedTarEntryWithData, TarEntry } from "./types";
 
+const HEADERS_PER_BATCH = 128; // 64 KiB
+
 /**
  * Packs an array of tar entries into a single `Uint8Array` buffer.
  *
@@ -65,8 +67,20 @@ export async function packTar(
 		if (chunk.length) packer.write(chunk);
 	};
 
+	// Each header needs its own zeroed block until the archive is concatenated.
+	const batchSize =
+		Math.min(entries.length || 1, HEADERS_PER_BATCH) * BLOCK_SIZE;
+	let headers = new Uint8Array(batchSize);
+	let offset = 0;
+
 	for (const entry of entries) {
-		packer.add(entry.header);
+		if (offset === headers.length) {
+			headers = new Uint8Array(batchSize);
+			offset = 0;
+		}
+		packer.add(entry.header, headers.subarray(offset, offset + BLOCK_SIZE));
+		offset += BLOCK_SIZE;
+
 		const body =
 			"body" in entry ? entry.body : (entry as ParsedTarEntryWithData).data;
 

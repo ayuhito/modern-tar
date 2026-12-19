@@ -10,9 +10,9 @@ import {
 	USTAR_UNAME_OFFSET,
 } from "../../src/tar/constants";
 import { decoder, encoder } from "../../src/tar/encoding";
-import { createTarHeader } from "../../src/tar/header";
 import type { TarHeader } from "../../src/tar/types";
 import { unpackTar } from "../../src/web";
+import { createTarHeader } from "../helpers/packer";
 import { GNU_INCREMENTAL_TAR, GNU_LONG_PATH, GNU_TAR } from "../web/fixtures";
 
 const createGnuMetadataArchive = (

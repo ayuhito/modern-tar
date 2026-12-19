@@ -2,10 +2,9 @@ import * as fs from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { BLOCK_SIZE } from "../../src/tar/constants";
 import { decoder } from "../../src/tar/encoding";
-import { createTarHeader } from "../../src/tar/header";
-
 import { packTar, unpackTar } from "../../src/web";
 import { streamFromChunks } from "../helpers/bytes";
+import { createTarHeader } from "../helpers/packer";
 import {
 	INCOMPLETE_TAR,
 	MULTI_FILE_TAR,
