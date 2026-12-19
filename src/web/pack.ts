@@ -1,5 +1,6 @@
 import { createTarPacker as createPacker } from "../tar/packer";
 import type { TarHeader } from "../tar/types";
+import { checkChunk, fixedChunk } from "./stream-utils";
 
 /**
  * Controls a streaming tar packing process.
@@ -169,13 +170,7 @@ export function createTarPacker(): {
 		start(controller) {
 			streamController = controller;
 			packer = createPacker((chunk) => {
-				// Native BufferSource consumers require fixed ArrayBuffer views.
-				const buffer = chunk.buffer;
-				controller.enqueue(
-					buffer instanceof ArrayBuffer && !Reflect.get(buffer, "resizable")
-						? (chunk as Uint8Array<ArrayBuffer>)
-						: new Uint8Array(chunk),
-				);
+				controller.enqueue(fixedChunk(chunk));
 
 				if ((controller.desiredSize ?? 1) <= 0) {
 					drain ||= new Promise<void>((resolve) => {
@@ -215,12 +210,7 @@ export function createTarPacker(): {
 
 				write(chunk) {
 					return emit(() => {
-						// Reject objects that claim one size but produce more bytes.
-						if (
-							!ArrayBuffer.isView(chunk) ||
-							chunk[Symbol.toStringTag] !== "Uint8Array"
-						)
-							throw new TypeError("Expected a Uint8Array body chunk");
+						checkChunk(chunk);
 						packer.write(chunk);
 					});
 				},
