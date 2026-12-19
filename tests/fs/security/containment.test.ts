@@ -22,6 +22,29 @@ describe("path containment", () => {
 			);
 		});
 
+		it.for([
+			{ name: "pkg/../file.txt", mapped: false },
+			{ name: "pkg/file.txt", mapped: true },
+		])(
+			"checks containment after stripping $name (map: $mapped)",
+			async ({ name, mapped }, { tmpDir }) => {
+				const archive = await archiveWithFile(name);
+				const output = unpackTar(path.join(tmpDir, "extract"), {
+					strip: 1,
+					map: mapped
+						? (header) => ({ ...header, name: `..\\${header.name}` })
+						: undefined,
+				});
+
+				await expect(pipeline(archive, output)).rejects.toThrow(
+					"points outside extraction directory",
+				);
+				await expect(
+					fs.stat(path.join(tmpDir, "file.txt")),
+				).rejects.toMatchObject({ code: "ENOENT" });
+			},
+		);
+
 		it("strips absolute paths from files", async ({ tmpDir }) => {
 			const extractDir = path.join(tmpDir, "extract");
 			await fs.mkdir(extractDir, { recursive: true });

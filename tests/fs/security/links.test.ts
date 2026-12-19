@@ -9,6 +9,23 @@ import { it } from "../../helpers/test";
 import { archiveWithHardlink, archiveWithSymlink } from "./helpers";
 
 describe("link security", () => {
+	it.for([
+		{ type: "link", linkname: "pkg/../target" },
+		{ type: "symlink", linkname: "../target" },
+	] as const)(
+		"checks $type targets relative to the stripped entry",
+		async ({ type, linkname }, { tmpDir }) => {
+			const archive = await packTar([
+				{ header: { name: "pkg/entry", type, size: 0, linkname } },
+			]);
+			const output = unpackTar(path.join(tmpDir, "extract"), { strip: 1 });
+
+			await expect(pipeline(Readable.from([archive]), output)).rejects.toThrow(
+				'"../target" points outside the extraction directory.',
+			);
+		},
+	);
+
 	describe("hardlink path traversal", () => {
 		it("prevents hardlinks with relative path traversal in target", async ({
 			tmpDir,
