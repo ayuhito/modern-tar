@@ -124,6 +124,21 @@ export function writeTarHeader(
 	return view;
 }
 
+// Owner names are often just a few ASCII bytes. Decode the entire field
+// as UTF-8 if any byte is non-ASCII.
+const readOwner = (block: Uint8Array, offset: number, size: number): string => {
+	let name = "";
+	const end = offset + size;
+
+	for (let i = offset; i < end; i++) {
+		const byte = block[i];
+		if (byte === 0) break;
+		if (byte > 0x7f) return readString(block, offset, size);
+		name += String.fromCharCode(byte);
+	}
+	return name;
+};
+
 // Parses a USTAR format tar header from a 512-byte block.
 export function parseUstarHeader(
 	block: Uint8Array,
@@ -153,8 +168,8 @@ export function parseUstarHeader(
 
 	// Both GNU and USTAR formats have uname and gname.
 	if (magic.trim() === "ustar") {
-		header.uname = readString(block, USTAR_UNAME_OFFSET, USTAR_UNAME_SIZE);
-		header.gname = readString(block, USTAR_GNAME_OFFSET, USTAR_GNAME_SIZE);
+		header.uname = readOwner(block, USTAR_UNAME_OFFSET, USTAR_UNAME_SIZE);
+		header.gname = readOwner(block, USTAR_GNAME_OFFSET, USTAR_GNAME_SIZE);
 	}
 
 	// Only standard USTAR (not GNU tar) has valid prefix field for pathnames.
