@@ -113,6 +113,63 @@ describe("packTar", () => {
 		).rejects.toThrow('Unsupported content type for entry "invalid"');
 	});
 
+	it("keeps buffered, streamed and Blob bodies in archive order", async () => {
+		const archive = await packTar([
+			{ header: { name: "first", size: 3 }, data: Uint8Array.of(1, 2, 3) },
+			{
+				header: { name: "second", size: 3 },
+				body: streamFromChunks([
+					Uint8Array.of(4),
+					new Uint8Array(0),
+					Uint8Array.of(5, 6),
+				]),
+			},
+			{ header: { name: "third", size: 2 }, body: new Blob(["hi"]) },
+			{ header: { name: "last", size: 1 }, body: "!" },
+		]);
+
+		const entries = await unpackTar(archive, { strict: true });
+		expect(entries.map((entry) => entry.data)).toEqual([
+			Uint8Array.of(1, 2, 3),
+			Uint8Array.of(4, 5, 6),
+			encoder.encode("hi"),
+			encoder.encode("!"),
+		]);
+	});
+
+	it.each([
+		[1, "exceeds given size"],
+		[3, "Size mismatch"],
+	] as const)(
+		"checks declared size %i for buffered bodies",
+		async (size, error) => {
+			await expect(
+				packTar([
+					{ header: { name: "file", size }, body: Uint8Array.of(1, 2) },
+				]),
+			).rejects.toThrow(error);
+		},
+	);
+
+	it("cancels the input stream on an invalid body chunk", async () => {
+		let reason: unknown;
+		const body = new ReadableStream<Uint8Array>({
+			start(controller) {
+				// @ts-expect-error Invalid stream input must fail before being buffered.
+				controller.enqueue(new Uint16Array(0));
+			},
+			cancel(error) {
+				reason = error;
+				throw new Error("cleanup failed");
+			},
+		});
+
+		await expect(
+			packTar([{ header: { name: "stream", size: 2 }, body }]),
+		).rejects.toThrow("Expected a Uint8Array body chunk");
+		expect(reason).toBeInstanceOf(TypeError);
+	});
+
 	it("propagates body stream errors", async () => {
 		const reason = new Error("body failed");
 		const body = new ReadableStream<Uint8Array>({

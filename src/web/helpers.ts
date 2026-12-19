@@ -1,9 +1,16 @@
 import { isBodyless, normalizeBody } from "../tar/body";
+import { BLOCK_SIZE } from "../tar/constants";
 import { transformHeader } from "../tar/options";
+import { createTarPacker as createPacker } from "../tar/packer";
 import type { TarHeader, UnpackOptions } from "../tar/types";
 import { createUnpacker } from "../tar/unpacker";
-import { createTarPacker } from "./pack";
-import { drain, streamToBuffer } from "./stream-utils";
+import {
+	checkChunk,
+	concatChunks,
+	drain,
+	fixedChunk,
+	streamToBuffer,
+} from "./stream-utils";
 import type { ParsedTarEntryWithData, TarEntry } from "./types";
 import { createTarDecoder } from "./unpack";
 
@@ -45,52 +52,60 @@ import { createTarDecoder } from "./unpack";
 export async function packTar(
 	entries: readonly (TarEntry | ParsedTarEntryWithData)[],
 ): Promise<Uint8Array<ArrayBuffer>> {
-	const { readable, controller } = createTarPacker();
-	const archive = streamToBuffer(readable);
+	// Collect bytes directly. Only streamed bodies need a reader.
+	const chunks: Uint8Array[] = [];
+	let length = 0;
 
-	try {
-		for (const entry of entries) {
-			const entryStream = controller.add(entry.header);
+	const packer = createPacker((chunk) => {
+		const bytes = fixedChunk(chunk);
+		chunks.push(bytes);
+		length += bytes.length;
+	}, new Uint8Array(BLOCK_SIZE));
 
-			// Handle both TarEntry and ParsedTarEntryWithData formats.
-			const body =
-				"body" in entry ? entry.body : (entry as ParsedTarEntryWithData).data;
+	const write = (chunk: Uint8Array) => {
+		checkChunk(chunk);
+		if (chunk.length) packer.write(chunk);
+	};
 
-			if (!body) {
-				await entryStream.close();
-				continue;
-			}
+	for (const entry of entries) {
+		packer.add(entry.header);
+		const body =
+			"body" in entry ? entry.body : (entry as ParsedTarEntryWithData).data;
 
-			// Handle each body type.
-			if (body instanceof ReadableStream) {
-				await body.pipeTo(entryStream);
-			} else if (body instanceof Blob) {
-				await body.stream().pipeTo(entryStream);
-			} else {
-				// For all other types, normalize to a Uint8Array first.
-				try {
-					const chunk = await normalizeBody(body);
-					if (chunk.length > 0) {
-						const writer = entryStream.getWriter();
-						await writer.write(chunk);
-						await writer.close();
-					} else {
-						await entryStream.close();
-					}
-				} catch {
-					throw new TypeError(
-						`Unsupported content type for entry "${entry.header.name}".`,
-					);
+		if (body instanceof ReadableStream || body instanceof Blob) {
+			const stream = body instanceof Blob ? body.stream() : body;
+			const reader = stream.getReader();
+			try {
+				while (true) {
+					const { value, done } = await reader.read();
+					if (done) break;
+					write(value);
 				}
+			} catch (error) {
+				// Cleanup must not mask the original read or validation failure.
+				await reader.cancel(error).catch(() => {});
+				throw error;
+			} finally {
+				reader.releaseLock();
 			}
+		} else if (body) {
+			let chunk: Uint8Array;
+			try {
+				chunk = body instanceof Uint8Array ? body : await normalizeBody(body);
+			} catch {
+				throw new TypeError(
+					`Unsupported content type for entry "${entry.header.name}".`,
+				);
+			}
+
+			write(chunk);
 		}
 
-		controller.finalize();
-	} catch (error) {
-		controller.error(error);
+		packer.endEntry();
 	}
 
-	return archive;
+	packer.finalize();
+	return concatChunks(chunks, length);
 }
 
 /**
