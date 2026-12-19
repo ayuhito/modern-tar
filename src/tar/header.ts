@@ -36,7 +36,6 @@ import {
 	USTAR_VERSION,
 	USTAR_VERSION_OFFSET,
 	USTAR_VERSION_SIZE,
-	ZERO_BLOCK,
 } from "./constants";
 import {
 	decoder,
@@ -282,8 +281,7 @@ export function getHeaderBlocks(header: TarHeader): Uint8Array[] {
 
 	// Calculate padding for the PAX body.
 	const paxPadding = -pax.paxBody.length & BLOCK_SIZE_MASK;
-	const paddingBlocks =
-		paxPadding > 0 ? [ZERO_BLOCK.subarray(0, paxPadding)] : [];
+	const paddingBlocks = paxPadding > 0 ? [new Uint8Array(paxPadding)] : [];
 
 	return [pax.paxHeader, pax.paxBody, ...paddingBlocks, base];
 }

@@ -103,7 +103,4 @@ export const FLAGTYPE = {
 	75: "gnu-long-link-name", // 'K'
 } as const;
 
-/** Pre-allocated zero block for padding and EOF. */
-export const ZERO_BLOCK = new Uint8Array(BLOCK_SIZE);
-
 export const EMPTY = new Uint8Array(0);
