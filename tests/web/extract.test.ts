@@ -126,11 +126,13 @@ describe("unpackTar", () => {
 		);
 	});
 
-	it("throws an error for an incomplete archive in strict mode", async () => {
+	it("rejects each incomplete archive with a fresh error in strict mode", async () => {
 		const buffer = await fs.readFile(INCOMPLETE_TAR);
-		await expect(unpackTar(buffer, { strict: true })).rejects.toThrow(
-			"Tar archive is truncated.",
-		);
+		const unpack = () => unpackTar(buffer, { strict: true });
+
+		const first = await unpack().catch((error: unknown) => error);
+		expect(first).toEqual(new Error("Tar archive is truncated."));
+		await expect(unpack()).rejects.not.toBe(first);
 	});
 
 	it("handles an incomplete archive gracefully in non-strict mode", async () => {
