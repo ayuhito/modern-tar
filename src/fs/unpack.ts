@@ -91,7 +91,8 @@ export function unpackTar(
 			let pendingFileOpens: Promise<Error | void>[] | undefined;
 			let writeError: Error | undefined;
 			try {
-				unpacker.write(chunk);
+				// Partial headers and queued disk writes can outlive the write callback.
+				unpacker.write(new Uint8Array(chunk));
 
 				if (unpacker.isEntryActive()) {
 					// State was saved from previous write call, so continue processing.

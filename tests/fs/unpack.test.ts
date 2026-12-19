@@ -1,6 +1,6 @@
 import * as path from "node:path";
 import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
+import { finished, pipeline } from "node:stream/promises";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, describe, expect, vi } from "vitest";
 import { it } from "../helpers/test";
@@ -281,6 +281,42 @@ describe("extract", () => {
 		await expect(fs.access(path.join(destDir, "late.txt"))).rejects.toThrow();
 		mkdirDelay = null;
 		releaseMkdir = null;
+	});
+
+	it("allows input buffers to be reused after each write callback", async ({
+		tmpDir,
+	}) => {
+		const archive = await packTarWeb([
+			{ header: { name: "file.txt", size: 3 }, body: "abc" },
+		]);
+		const destDir = path.join(tmpDir, "reuse");
+		const stream = unpackTar(destDir, { strict: true });
+
+		const writes = createDeferred();
+		interceptWrite = (resume) => {
+			void writes.promise.then(resume);
+			return true;
+		};
+
+		// Split both the header and the body, then reuse each chunk before disk I/O.
+		const done = finished(stream);
+
+		for (const chunk of chunkBytes(archive, 257)) {
+			const written = createDeferred();
+			stream.write(chunk, () => written.resolve());
+			await written.promise;
+			if (stream.destroyed) break;
+
+			chunk.fill(0);
+		}
+
+		writes.resolve();
+		stream.end();
+		await done;
+
+		expect(await fs.readFile(path.join(destDir, "file.txt"), "utf8")).toBe(
+			"abc",
+		);
 	});
 
 	it("flushes a partial file when non-strict input ends mid-entry", async ({
