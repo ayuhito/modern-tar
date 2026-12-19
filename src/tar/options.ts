@@ -3,15 +3,21 @@ import type { TarHeader, UnpackOptions } from "./types";
 
 // Strip the first n components from a path.
 const stripPath = (p: string, n: number): string => {
-	const parts = p.split("/").filter(Boolean);
-	return n >= parts.length ? "" : parts.slice(n).join("/");
+	// Strip the package root without splitting ordinary relative paths.
+	if (n === 1 && !p.startsWith("/") && !p.includes("//")) {
+		const slash = p.indexOf("/");
+		if (slash === -1) return "";
+		return p.slice(slash + 1, p.endsWith("/") ? -1 : undefined);
+	}
+
+	return p.split("/").filter(Boolean).slice(n).join("/");
 };
 
 // Apply strip, filter, and map options to a header.
-export function transformHeader(
+export const transformHeader = (
 	header: TarHeader,
 	options: UnpackOptions,
-): TarHeader | null {
+): TarHeader | null => {
 	const { strip, filter, map } = options;
 	if (!strip && !filter && !map) return header;
 
@@ -34,7 +40,7 @@ export function transformHeader(
 			const isAbsolute = h.linkname.startsWith("/");
 			if (isAbsolute || h.type === LINK) {
 				const stripped = stripPath(h.linkname, strip);
-				h.linkname = isAbsolute ? `/${stripped}` || "/" : stripped;
+				h.linkname = isAbsolute ? `/${stripped}` : stripped;
 			}
 		}
 	}
@@ -52,4 +58,4 @@ export function transformHeader(
 	}
 
 	return result;
-}
+};

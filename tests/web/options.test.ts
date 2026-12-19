@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { BLOCK_SIZE } from "../../src/tar/constants";
 import { decoder } from "../../src/tar/encoding";
 import { transformHeader } from "../../src/tar/options";
 import { packTar, unpackTar } from "../../src/web";
@@ -8,6 +9,7 @@ describe("unpack options", () => {
 	it.each([
 		["a//b/file.txt", "b/file.txt"],
 		["/a/b/file.txt", "b/file.txt"],
+		["a/b/file.txt/", "b/file.txt"],
 	] as const)(
 		"normalizes empty path components while stripping %s",
 		(name, expected) => {
@@ -70,6 +72,47 @@ describe("unpack options", () => {
 		expect(entries).toHaveLength(1);
 		expect(entries[0].header.name).toBe("mapped/keep.txt");
 		expect(decoder.decode(entries[0].data)).toBe("keep");
+	});
+
+	it("still rejects truncated filtered bodies in strict mode", async () => {
+		const archive = await packTar([
+			{ header: { name: "skip", size: 5 }, body: "hello" },
+		]);
+		const stream = streamFromChunks([
+			archive.subarray(0, BLOCK_SIZE + 1),
+			archive.subarray(BLOCK_SIZE + 1, BLOCK_SIZE + 3),
+		]);
+
+		await expect(
+			unpackTar(stream, { strict: true, filter: () => false }),
+		).rejects.toThrow("Tar archive is truncated.");
+	});
+
+	it("keeps a filter error even when resuming the body would hit a corrupt header", async () => {
+		const archive = await packTar([
+			{ header: { name: "first", size: 1 }, body: "a" },
+			{ header: { name: "second", size: 2 }, body: "bc" },
+			{ header: { name: "last", size: 0 } },
+		]);
+		archive[4 * BLOCK_SIZE] ^= 1;
+
+		// Queue the first body and one byte of the second before the bad header arrives.
+		const split = 3 * BLOCK_SIZE + 1;
+		const stream = streamFromChunks([
+			archive.subarray(0, split),
+			archive.subarray(split),
+		]);
+		const reason = new Error("filter failed");
+
+		await expect(
+			unpackTar(stream, {
+				strict: true,
+				filter(header) {
+					if (header.name === "second") throw reason;
+					return true;
+				},
+			}),
+		).rejects.toBe(reason);
 	});
 
 	it.each(["filter", "map"] as const)(
