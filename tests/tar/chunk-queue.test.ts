@@ -60,6 +60,22 @@ describe("chunk queue", () => {
 		expect(queue.pull(1)).toEqual(Uint8Array.of(4));
 	});
 
+	it("resumes from a partial head across backpressure and fragmented reads", () => {
+		const queue = createChunkQueue();
+		queue.push(Uint8Array.of(1, 2, 3));
+		queue.push(Uint8Array.of(4, 5));
+		queue.discard(1);
+		expect(queue.peek(3)).toEqual(Uint8Array.of(2, 3, 4));
+
+		const fed = queue.pull(3, (chunk) => {
+			expect(chunk).toEqual(Uint8Array.of(2, 3));
+			return false;
+		});
+
+		expect(fed).toBe(2);
+		expect(queue.pull(2)).toEqual(Uint8Array.of(4, 5));
+	});
+
 	it("feeds nothing for a zero-byte request", () => {
 		const queue = createChunkQueue();
 		queue.push(Uint8Array.of(1));
