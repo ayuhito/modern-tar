@@ -60,6 +60,31 @@ describe("createTarDecoder", () => {
 		expect(finalRead.done).toBe(true);
 	});
 
+	it("cancelling a queued body does not discard the next active body", async () => {
+		const archive = await packTar([
+			{ header: { name: "skip", size: 1 }, body: "x" },
+			{ header: { name: "keep", size: 5 }, body: "hello" },
+		]);
+
+		// The decoder has already queued all of "skip" and the first byte of "keep".
+		const split = BLOCK_SIZE * 3 + 1;
+		const reader = streamFromChunks([
+			archive.subarray(0, split),
+			archive.subarray(split),
+		])
+			.pipeThrough(createTarDecoder({ strict: true }))
+			.getReader();
+
+		const first = await reader.read();
+		if (!first.value) throw new Error("Missing first entry");
+		await first.value.body.cancel();
+
+		const second = await reader.read();
+		if (!second.value) throw new Error("Missing second entry");
+		expect(await new Response(second.value.body).text()).toBe("hello");
+		expect((await reader.read()).done).toBe(true);
+	});
+
 	it("propagates unread body backpressure and cancellation to the source", async () => {
 		const body = new Uint8Array(8 * 1024 * 1024).fill(97);
 		const archive = await packTar([

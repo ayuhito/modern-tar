@@ -179,16 +179,22 @@ export function createTarDecoder(options: DecoderOptions = {}): {
 						break;
 					}
 
-					// Start a new entry.
+					let entryController: ReadableStreamDefaultController<Uint8Array>;
 					controller.enqueue({
 						header,
 						body: new ReadableStream({
 							start(c) {
 								if (header.size === 0) c.close();
-								else bodyController = c;
+								else {
+									entryController = c;
+									bodyController = c;
+								}
 							},
 							pull: pump,
 							cancel() {
+								// A queued body can be cancelled after the next entry has started.
+								if (bodyController !== entryController) return;
+
 								bodyController = null;
 								pump();
 							},
