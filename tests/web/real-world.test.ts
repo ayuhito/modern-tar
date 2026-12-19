@@ -5,7 +5,6 @@ import {
 	type ParsedTarEntryWithData,
 	unpackTar,
 } from "../../src/web";
-import { streamToBuffer } from "../../src/web/stream-utils";
 import {
 	ELECTRON_TGZ,
 	LODASH_TGZ,
@@ -19,9 +18,7 @@ async function extractTgz(filePath: string): Promise<ParsedTarEntryWithData[]> {
 	const fileStream = ReadableStream.from(fs.createReadStream(filePath));
 
 	const tarStream = fileStream.pipeThrough(new DecompressionStream("gzip"));
-	const tarBuffer = await streamToBuffer(tarStream);
-
-	return unpackTar(tarBuffer);
+	return unpackTar(tarStream);
 }
 
 describe("real world examples", () => {

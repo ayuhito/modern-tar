@@ -41,9 +41,6 @@ export const createUnpacker = (options: DecoderOptions = {}) => {
 			!currentEntry ||
 			available() >= currentEntry.remaining + currentEntry.padding,
 
-		bodyBytes: (): number =>
-			Math.min(currentEntry?.remaining ?? 0, available()),
-
 		/** Number of bytes currently buffered. */
 		available,
 
@@ -235,7 +232,7 @@ export const createUnpacker = (options: DecoderOptions = {}) => {
 		skipEntry(): boolean {
 			if (!currentEntry) return true;
 
-			const count = unpacker.bodyBytes();
+			const count = Math.min(currentEntry.remaining, available());
 			discard(count);
 			currentEntry.remaining -= count;
 

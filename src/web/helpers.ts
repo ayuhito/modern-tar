@@ -8,10 +8,9 @@ import {
 	checkChunk,
 	concatChunks,
 	fixedChunk,
-	streamToBuffer,
+	readChunks,
 } from "./stream-utils";
 import type { ParsedTarEntryWithData, TarEntry } from "./types";
-import { createTarDecoder } from "./unpack";
 
 /**
  * Packs an array of tar entries into a single `Uint8Array` buffer.
@@ -72,21 +71,7 @@ export async function packTar(
 			"body" in entry ? entry.body : (entry as ParsedTarEntryWithData).data;
 
 		if (body instanceof ReadableStream || body instanceof Blob) {
-			const stream = body instanceof Blob ? body.stream() : body;
-			const reader = stream.getReader();
-			try {
-				while (true) {
-					const { value, done } = await reader.read();
-					if (done) break;
-					write(value);
-				}
-			} catch (error) {
-				// Cleanup must not mask the original read or validation failure.
-				await reader.cancel(error).catch(() => {});
-				throw error;
-			} finally {
-				reader.releaseLock();
-			}
+			await readChunks(body instanceof Blob ? body.stream() : body, write);
 		} else if (body) {
 			let chunk: Uint8Array;
 			try {
@@ -108,11 +93,13 @@ export async function packTar(
 }
 
 /**
- * Extracts all entries and their data from a complete tar archive buffer.
+ * Extracts entries and their data from a tar archive.
+ * If the last file is truncated, `data` contains the available bytes and
+ * `header.size` retains the declared size. Strict mode rejects truncated archives.
  *
  * For streaming scenarios or large archives, use {@link createTarDecoder} instead.
  *
- * @param archive - The complete tar archive as `ArrayBuffer` or `Uint8Array`
+ * @param archive - Archive bytes or a stream of archive chunks
  * @param options - Optional extraction configuration
  * @returns A `Promise` that resolves to an array of entries with buffered data
  * @example
@@ -156,85 +143,56 @@ export async function unpackTar(
 	archive: ArrayBuffer | Uint8Array | ReadableStream<Uint8Array>,
 	options: UnpackOptions = {},
 ): Promise<ParsedTarEntryWithData[]> {
-	if (!(archive instanceof ReadableStream)) {
-		return unpackTarBuffer(
-			archive instanceof Uint8Array ? archive : new Uint8Array(archive),
-			options,
-		);
-	}
-
+	const unpacker = createUnpacker(options);
 	const results: ParsedTarEntryWithData[] = [];
-	const entryStream = archive.pipeThrough(createTarDecoder(options));
-	const reader = entryStream.getReader();
+	const chunks: Uint8Array[] = [];
+	let current: ParsedTarEntryWithData | undefined;
+	let length = 0;
 
-	try {
+	const collect = (chunk: Uint8Array) => {
+		chunks.push(chunk);
+		return true;
+	};
+
+	// Allocate from received bytes, never from an untrusted size in the header.
+	const closeBody = (entry: ParsedTarEntryWithData) => {
+		entry.data = concatChunks(chunks, length);
+		chunks.length = 0;
+		length = 0;
+		current = undefined;
+	};
+
+	const consume = (bytes: Uint8Array) => {
+		unpacker.write(bytes);
+
 		while (true) {
-			const { done, value: entry } = await reader.read();
-			if (done) break;
-
-			const processedHeader = transformHeader(entry.header, options);
-
-			if (processedHeader === null || isBodyless(processedHeader)) {
-				// Let the decoder skip the remaining bytes without piping them to a sink.
-				await entry.body.cancel();
-				if (processedHeader) results.push({ header: processedHeader });
-			} else {
-				results.push({
-					header: processedHeader,
-					data: await streamToBuffer(entry.body),
-				});
+			if (current) {
+				length += unpacker.streamBody(collect);
+				if (!unpacker.isBodyComplete()) return;
+				closeBody(current);
 			}
+
+			// Discard filtered bodies and any remaining padding before the next header.
+			if (!unpacker.skipEntry()) return;
+
+			const header = unpacker.readHeader();
+			if (header == null) return;
+
+			const mapped = transformHeader(header, options);
+			if (!mapped) continue;
+
+			const entry = { header: mapped };
+			results.push(entry);
+			if (!isBodyless(mapped)) current = entry;
 		}
-	} catch (error) {
-		await reader.cancel(error).catch(() => {});
-		throw error;
-	} finally {
-		reader.releaseLock();
-	}
+	};
+
+	if (archive instanceof ReadableStream) await readChunks(archive, consume);
+	else
+		consume(archive instanceof Uint8Array ? archive : new Uint8Array(archive));
+
+	unpacker.finish();
+	if (current) closeBody(current);
 
 	return results;
 }
-
-const unpackTarBuffer = (
-	archive: Uint8Array,
-	options: UnpackOptions,
-): ParsedTarEntryWithData[] => {
-	const unpacker = createUnpacker(options);
-	const strict = options.strict ?? false;
-	const results: ParsedTarEntryWithData[] = [];
-
-	unpacker.write(archive);
-	unpacker.end();
-
-	while (true) {
-		const header = unpacker.readHeader();
-		if (header == null) break;
-
-		const processedHeader = transformHeader(header, options);
-		if (processedHeader === null || isBodyless(processedHeader)) {
-			if (processedHeader) results.push({ header: processedHeader });
-		} else {
-			let size = header.size;
-			if (!unpacker.canFinish()) {
-				if (strict) throw new Error("Tar archive is truncated.");
-				size = unpacker.bodyBytes();
-			}
-
-			const data = new Uint8Array(size);
-			let offset = 0;
-			unpacker.streamBody((chunk) => {
-				data.set(chunk, offset);
-				offset += chunk.length;
-				return true;
-			});
-
-			results.push({ header: processedHeader, data });
-		}
-
-		// Skip any unread bytes and padding. finish() rejects missing EOF in strict mode.
-		if (!unpacker.skipEntry()) break;
-	}
-
-	unpacker.finish();
-	return results;
-};
