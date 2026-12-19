@@ -18,26 +18,21 @@ const INITIAL_CAPACITY = 256;
  * specific sizes in mind (like 512-byte headers and file data). It automatically grows
  * if needed and returns zero copy views if possible.
  */
-export function createChunkQueue(): ChunkQueue {
-	// - 8 bytes chunk reference
-	// = 256 * 8 = 2kb initial memory overhead
+export const createChunkQueue = (): ChunkQueue => {
 	let chunks = new Array<Uint8Array>(INITIAL_CAPACITY);
-	// Each slot stores the remaining portion of a chunk, so offsets are implicit.
-	let capacityMask = chunks.length - 1; // For bitwise wrapping (length is power of 2).
-
+	let capacityMask = chunks.length - 1;
 	let head = 0;
 	let tail = 0;
+	// Only the head can be partially consumed. Keep the original view until it is exhausted.
+	let offset = 0;
 	let totalAvailable = 0;
 
-	// Consumes `count` bytes from the head chunks.
 	const consumeFromHead = (count: number): void => {
-		const chunk = chunks[head];
-		if (count === chunk.length) {
+		offset += count;
+		if (offset === chunks[head].length) {
+			offset = 0;
 			chunks[head] = EMPTY;
-			head = (head + 1) & capacityMask; // Wrap to start if at end.
-		} else {
-			// Preserve remainder with view.
-			chunks[head] = chunk.subarray(count);
+			head = (head + 1) & capacityMask;
 		}
 
 		totalAvailable -= count;
@@ -67,101 +62,48 @@ export function createChunkQueue(): ChunkQueue {
 		bytes: number,
 		callback?: (chunk: Uint8Array) => boolean,
 	): Uint8Array | number | null {
-		if (callback) {
-			let fed = 0;
-			let remaining = Math.min(bytes, totalAvailable);
-
-			// Feed bytes across chunks.
-			while (remaining > 0) {
-				const chunk = chunks[head];
-				const toFeed = Math.min(remaining, chunk.length);
-				const segment =
-					toFeed === chunk.length ? chunk : chunk.subarray(0, toFeed);
-
-				// Consume the bytes from the queue.
-				consumeFromHead(toFeed);
-				remaining -= toFeed;
-				fed += toFeed;
-
-				// If the callback returns false, stop feeding more chunks.
-				if (!callback(segment)) break;
-			}
-
-			return fed;
+		if (!callback) {
+			const chunk = queue.peek(bytes);
+			if (chunk) queue.discard(bytes);
+			return chunk;
 		}
 
-		if (totalAvailable < bytes) return null;
-		if (bytes === 0) return EMPTY;
+		const limit = Math.min(bytes, totalAvailable);
+		let fed = 0;
 
-		// If entire pull fits within the first chunk, return a view.
-		const firstChunk = chunks[head];
-		if (firstChunk.length >= bytes) {
-			const view =
-				firstChunk.length === bytes
-					? firstChunk
-					: firstChunk.subarray(0, bytes);
-
-			consumeFromHead(bytes);
-			return view;
-		}
-
-		// Otherwise, gather data across multiple chunks with a copy.
-		const result = new Uint8Array(bytes);
-		let copied = 0;
-		let remaining = bytes;
-
-		while (remaining > 0) {
+		while (fed < limit) {
 			const chunk = chunks[head];
-			const toCopy = Math.min(remaining, chunk.length);
+			const count = Math.min(limit - fed, chunk.length - offset);
+			const segment =
+				count === chunk.length ? chunk : chunk.subarray(offset, offset + count);
 
-			result.set(
-				toCopy === chunk.length ? chunk : chunk.subarray(0, toCopy),
-				copied,
-			);
-			copied += toCopy;
-			remaining -= toCopy;
-			consumeFromHead(toCopy);
+			consumeFromHead(count);
+			fed += count;
+			if (!callback(segment)) break;
 		}
 
-		return result;
+		return fed;
 	}
 
-	return {
+	const queue: ChunkQueue = {
 		/** Adds a new chunk to the end of the queue. */
 		push: (chunk: Uint8Array): void => {
 			if (chunk.length === 0) return;
 
-			// If the circular buffer is full, double its size.
-			let nextTail = (tail + 1) & capacityMask; // Check if next position wraps to head.
-			if (nextTail === head) {
-				const oldLen = chunks.length;
-				const newLen = oldLen * 2;
-				const newChunks = new Array<Uint8Array>(newLen);
+			if (((tail + 1) & capacityMask) === head) {
+				// One slot stays empty, so a full ring holds exactly capacityMask chunks.
+				const grown = new Array<Uint8Array>(chunks.length * 2);
+				for (let i = 0; i < capacityMask; i++)
+					grown[i] = chunks[(head + i) & capacityMask];
 
-				// Copy existing chunks to the new, larger arrays in correct order.
-				const count = (tail - head + oldLen) & (oldLen - 1);
-
-				// Copy from head to tail in order.
-				if (head < tail) {
-					for (let i = 0; i < count; i++) newChunks[i] = chunks[head + i];
-				} else {
-					// Otherwise, we have wrapped data and need two copies.
-					const firstPart = oldLen - head;
-					for (let i = 0; i < firstPart; i++) newChunks[i] = chunks[head + i];
-					for (let i = 0; i < tail; i++) newChunks[firstPart + i] = chunks[i];
-				}
-
-				// Update references to the new array and reset head/tail.
-				chunks = newChunks;
-				capacityMask = newLen - 1; // Update mask for new power-of-2 size
+				chunks = grown;
 				head = 0;
-				tail = count;
-				nextTail = (tail + 1) & capacityMask;
+				tail = capacityMask;
+				capacityMask = chunks.length - 1;
 			}
 
-			// Add the new chunk to the tail of the circular buffer.
 			chunks[tail] = chunk;
-			tail = nextTail;
+			tail = (tail + 1) & capacityMask;
 			totalAvailable += chunk.length;
 		},
 
@@ -173,35 +115,27 @@ export function createChunkQueue(): ChunkQueue {
 			if (totalAvailable < bytes) return null;
 			if (bytes === 0) return EMPTY;
 
-			const firstChunk = chunks[head];
+			const first = chunks[head];
+			if (bytes <= first.length - offset)
+				return bytes === first.length
+					? first
+					: first.subarray(offset, offset + bytes);
 
-			// If entire peek fits within the first chunk, return a view.
-			if (firstChunk.length >= bytes) {
-				// Returning a view avoids copying when the request stays within head.
-				return firstChunk.length === bytes
-					? firstChunk
-					: firstChunk.subarray(0, bytes);
-			}
-
-			// Otherwise, gather data across multiple chunks.
+			// Only fragmented reads require a copy.
 			const result = new Uint8Array(bytes);
-
 			let copied = 0;
 			let index = head;
 
 			while (copied < bytes) {
 				const chunk = chunks[index];
-				const toCopy = Math.min(bytes - copied, chunk.length);
-
-				if (toCopy === chunk.length) {
-					result.set(chunk, copied);
-				} else {
-					// Partial copy from this chunk.
-					result.set(chunk.subarray(0, toCopy), copied);
-				}
-
-				copied += toCopy;
-				index = (index + 1) & capacityMask; // Move to next chunk, wrapping around
+				const start = index === head ? offset : 0;
+				const count = Math.min(bytes - copied, chunk.length - start);
+				result.set(
+					count === chunk.length ? chunk : chunk.subarray(start, start + count),
+					copied,
+				);
+				copied += count;
+				index = (index + 1) & capacityMask;
 			}
 
 			return result;
@@ -210,20 +144,16 @@ export function createChunkQueue(): ChunkQueue {
 		/** Consumes `bytes` from the front of the queue. */
 		discard: (bytes: number): void => {
 			if (bytes > totalAvailable) throw new Error("Too many bytes consumed");
-			if (bytes === 0) return;
 
-			let remaining = bytes;
-
-			// Consume bytes across chunks.
-			while (remaining > 0) {
-				const chunk = chunks[head];
-				const toConsume = Math.min(remaining, chunk.length);
-
-				consumeFromHead(toConsume);
-				remaining -= toConsume;
+			while (bytes > 0) {
+				const count = Math.min(bytes, chunks[head].length - offset);
+				consumeFromHead(count);
+				bytes -= count;
 			}
 		},
 
 		pull,
 	};
-}
+
+	return queue;
+};
