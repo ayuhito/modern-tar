@@ -9,6 +9,23 @@ const observeReadableError = (readable: ReadableStream<Uint8Array>) => {
 };
 
 describe("createTarPacker", () => {
+	it("does not share padding or EOF buffers between streamed archives", async () => {
+		async function collect() {
+			const { readable, controller } = createTarPacker();
+			await controller
+				.add({ name: "file", size: 0, pax: { comment: "test" } })
+				.close();
+			controller.finalize();
+			const buffers = new Set<ArrayBuffer>();
+			for await (const chunk of readable) buffers.add(chunk.buffer);
+			return buffers;
+		}
+
+		const previous = await collect();
+		for (const buffer of await collect())
+			expect(previous.has(buffer)).toBe(false);
+	});
+
 	it("requires the active entry to finish before adding another", async () => {
 		const { readable, controller } = createTarPacker();
 		const streamError = observeReadableError(readable);

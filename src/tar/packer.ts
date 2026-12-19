@@ -3,8 +3,6 @@ import { BLOCK_SIZE, BLOCK_SIZE_MASK, USTAR_MAX_SIZE } from "./constants";
 import { getHeaderBlocks } from "./header";
 import type { TarHeader } from "./types";
 
-const EOF_BUFFER = new Uint8Array(BLOCK_SIZE * 2); // Two zero blocks for EOF
-
 export function createTarPacker(onData: (chunk: Uint8Array) => void) {
 	let currentHeader: TarHeader | null = null;
 	let bytesWritten = 0;
@@ -84,7 +82,8 @@ export function createTarPacker(onData: (chunk: Uint8Array) => void) {
 				fail("Cannot finalize while an entry is still active");
 
 			// Write two 512-byte zero blocks to mark end of archive
-			onData(EOF_BUFFER);
+			// The consumer can transfer or mutate any emitted buffer.
+			onData(new Uint8Array(BLOCK_SIZE * 2));
 			finalized = true;
 		},
 	};
