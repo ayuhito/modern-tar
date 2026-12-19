@@ -9,25 +9,19 @@ import {
 } from "./header";
 import type { DecoderOptions, TarHeader } from "./types";
 
-// States for the unpacker state machine.
-const STATE_HEADER = 0;
-const STATE_BODY = 1;
-
 const MAX_META_SIZE = 8 * 1024 * 1024;
 const MAX_GLOBAL_PAX_KEYS = 512;
 const truncateErr = new Error("Tar archive is truncated.");
 
-export function createUnpacker(options: DecoderOptions = {}) {
+export const createUnpacker = (options: DecoderOptions = {}) => {
 	const strict = options.strict ?? false;
 	const { available, peek, push, discard, pull } = createChunkQueue();
 
-	let state: 0 | 1 = STATE_HEADER;
 	let ended = false;
 	let done = false;
 	let eof = false;
 
 	let currentEntry: {
-		header: TarHeader;
 		remaining: number;
 		padding: number;
 	} | null = null;
@@ -36,7 +30,7 @@ export function createUnpacker(options: DecoderOptions = {}) {
 	let nextEntryOverrides: HeaderOverrides = {};
 
 	const unpacker = {
-		isEntryActive: (): boolean => state === STATE_BODY,
+		isEntryActive: (): boolean => currentEntry !== null,
 
 		/** Checks if the body of the current entry has been fully consumed. */
 		isBodyComplete: (): boolean =>
@@ -48,9 +42,7 @@ export function createUnpacker(options: DecoderOptions = {}) {
 			available() >= currentEntry.remaining + currentEntry.padding,
 
 		bodyBytes: (): number =>
-			currentEntry && currentEntry.remaining > 0
-				? Math.min(currentEntry.remaining, available())
-				: 0,
+			Math.min(currentEntry?.remaining ?? 0, available()),
 
 		/** Number of bytes currently buffered. */
 		available,
@@ -76,7 +68,7 @@ export function createUnpacker(options: DecoderOptions = {}) {
 		 * or undefined if the stream has ended.
 		 */
 		readHeader(): TarHeader | null | undefined {
-			if (state !== STATE_HEADER)
+			if (currentEntry)
 				throw new Error("Cannot read header while an entry is active");
 			if (done) return undefined;
 
@@ -197,25 +189,19 @@ export function createUnpacker(options: DecoderOptions = {}) {
 
 				// Set up state for body processing.
 				currentEntry = {
-					header,
 					remaining: archiveSize,
 					padding: -archiveSize & BLOCK_SIZE_MASK,
 				};
 
-				state = STATE_BODY;
 				return header;
 			}
 		},
 
 		/** Streams the body of the current entry to a callback. */
 		streamBody(callback: (chunk: Uint8Array) => boolean): number {
-			if (state !== STATE_BODY || !currentEntry || currentEntry.remaining === 0)
-				return 0;
+			if (!currentEntry) return 0;
 
-			const bytesToFeed = Math.min(currentEntry.remaining, available());
-			if (bytesToFeed === 0) return 0;
-
-			const fed = pull(bytesToFeed, callback);
+			const fed = pull(currentEntry.remaining, callback);
 			currentEntry.remaining -= fed;
 			return fed;
 		},
@@ -225,7 +211,7 @@ export function createUnpacker(options: DecoderOptions = {}) {
 		 * Returns true if padding was fully skipped, false if more data is needed.
 		 */
 		skipPadding(): boolean {
-			if (state !== STATE_BODY || !currentEntry) return true;
+			if (!currentEntry) return true;
 
 			if (currentEntry.remaining > 0)
 				throw new Error("Body not fully consumed");
@@ -237,7 +223,6 @@ export function createUnpacker(options: DecoderOptions = {}) {
 			discard(currentEntry.padding);
 
 			currentEntry = null;
-			state = STATE_HEADER;
 			return true;
 		},
 
@@ -248,16 +233,13 @@ export function createUnpacker(options: DecoderOptions = {}) {
 		 * data is required.
 		 */
 		skipEntry(): boolean {
-			if (state !== STATE_BODY || !currentEntry) return true;
+			if (!currentEntry) return true;
 
-			const toDiscard = Math.min(currentEntry.remaining, available());
-			if (toDiscard > 0) {
-				discard(toDiscard);
-				currentEntry.remaining -= toDiscard;
-			}
+			const count = unpacker.bodyBytes();
+			discard(count);
+			currentEntry.remaining -= count;
 
-			if (currentEntry.remaining > 0) return false;
-			return unpacker.skipPadding();
+			return currentEntry.remaining === 0 && unpacker.skipPadding();
 		},
 
 		/** Check completion after buffered input has been processed. */
@@ -267,39 +249,16 @@ export function createUnpacker(options: DecoderOptions = {}) {
 	};
 
 	return unpacker;
-}
+};
 
-// Instead of checking each byte individually, we can check
-// 8 bytes at a time using BigUint64Array.
-function isZeroBlock(block: Uint8Array): boolean {
-	if (block.length === 0) return true;
-	if (block[0] !== 0) return false;
-
-	// If the block's offset and length are both multiples of 8, we can safely
-	// use BigUint64Array for a fast path check.
-	if (block.byteOffset % 8 === 0 && block.length % 8 === 0) {
-		const view = new BigUint64Array(
-			block.buffer,
-			block.byteOffset,
-			block.length / 8,
-		);
-
-		for (let i = 0; i < view.length; i++) {
-			if (view[i] !== 0n) return false;
-		}
-
-		return true;
-	}
-
-	// Otherwise, fall back to counting every byte.
+const isZeroBlock = (block: Uint8Array): boolean => {
 	for (let i = 0; i < block.length; i++) {
 		if (block[i] !== 0) return false;
 	}
-
 	return true;
-}
+};
 
-function checkPadding(chunk: Uint8Array): boolean {
+const checkPadding = (chunk: Uint8Array): boolean => {
 	if (!isZeroBlock(chunk)) throw new Error("Invalid EOF.");
 	return true;
-}
+};
