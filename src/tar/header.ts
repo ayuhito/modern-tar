@@ -272,16 +272,17 @@ export function getMetaParser(
 	}
 }
 
-export function getHeaderBlocks(header: TarHeader): Uint8Array[] {
+export const writeHeaderBlocks = (
+	header: TarHeader,
+	emit: (chunk: Uint8Array) => void,
+): void => {
 	const base = createTarHeader(header);
 	const pax = generatePax(header);
-
-	// Skip PAX if not needed.
-	if (!pax) return [base];
-
-	// Calculate padding for the PAX body.
-	const paxPadding = -pax.paxBody.length & BLOCK_SIZE_MASK;
-	const paddingBlocks = paxPadding > 0 ? [new Uint8Array(paxPadding)] : [];
-
-	return [pax.paxHeader, pax.paxBody, ...paddingBlocks, base];
-}
+	if (pax) {
+		const padding = -pax.paxBody.length & BLOCK_SIZE_MASK;
+		emit(pax.paxHeader);
+		emit(pax.paxBody);
+		if (padding) emit(new Uint8Array(padding));
+	}
+	emit(base);
+};

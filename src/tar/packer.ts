@@ -1,6 +1,6 @@
 import { isBodyless } from "./body";
 import { BLOCK_SIZE, BLOCK_SIZE_MASK, USTAR_MAX_SIZE } from "./constants";
-import { getHeaderBlocks } from "./header";
+import { writeHeaderBlocks } from "./header";
 import type { TarHeader } from "./types";
 
 export function createTarPacker(onData: (chunk: Uint8Array) => void) {
@@ -33,8 +33,7 @@ export function createTarPacker(onData: (chunk: Uint8Array) => void) {
 				entry.mtime = new Date(0);
 			}
 
-			const headerBlocks = getHeaderBlocks(entry);
-			for (const block of headerBlocks) onData(block);
+			writeHeaderBlocks(entry, onData);
 
 			currentHeader = entry;
 			bytesWritten = 0;
