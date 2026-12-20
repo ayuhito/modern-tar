@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { decoder, encoder } from "../../src/tar/encoding";
-import { packTar, type TarEntry, unpackTar } from "../../src/web";
+import {
+	createTarPacker,
+	packTar,
+	type TarEntry,
+	unpackTar,
+} from "../../src/web";
 import { streamFromChunks } from "../helpers/bytes";
 
 const bodyCases: readonly (readonly [string, () => TarEntry["body"]])[] = [
@@ -22,6 +27,57 @@ describe("packTar", () => {
 			entries.map(({ header }) => header.name),
 		);
 	});
+
+	it("matches streamed padding for PAX records, file bodies and EOF", async () => {
+		const mtime = new Date(0);
+		const entries = [
+			{
+				header: { name: "one", size: 1, mtime, pax: { comment: "長" } },
+				body: Uint8Array.of(1),
+			},
+			{
+				header: { name: "two", size: 512, mtime },
+				body: new Uint8Array(512).fill(2),
+			},
+		];
+
+		const { readable, controller } = createTarPacker();
+		const streamed = new Response(readable).arrayBuffer();
+		for (const { header, body } of entries) {
+			const writer = controller.add(header).getWriter();
+			await writer.write(body);
+			await writer.close();
+		}
+		controller.finalize();
+
+		const buffered = await packTar(entries);
+		// Two PAX blocks, two header/body pairs, and two EOF blocks.
+		expect(buffered).toHaveLength(8 * 512);
+		expect(buffered).toEqual(new Uint8Array(await streamed));
+	});
+
+	it.skipIf(!("resize" in ArrayBuffer.prototype))(
+		"keeps padding zeroed when a previous body grows",
+		async () => {
+			// Resizable buffers are newer than our ES2023 type target.
+			const buffer = Reflect.construct(ArrayBuffer, [
+				1,
+				{ maxByteLength: 4 },
+			]) as ArrayBuffer & { resize(size: number): void };
+			const body = new Uint8Array(buffer);
+			body[0] = 42;
+			const pending = packTar([
+				{ header: { name: "first", size: 1 }, body },
+				{ header: { name: "second", size: 0 }, body: streamFromChunks([]) },
+			]);
+
+			buffer.resize(4);
+			body.fill(99);
+			const archive = await pending;
+			// The first body occupies one byte, followed by padding.
+			expect(archive.subarray(512, 516)).toEqual(Uint8Array.of(42, 0, 0, 0));
+		},
+	);
 
 	it("preserves a file header and body", async () => {
 		const mtime = new Date(1_387_580_181_000);

@@ -1,7 +1,7 @@
 import { isBodyless, normalizeBody } from "../tar/body";
 import { BLOCK_SIZE } from "../tar/constants";
 import { transformHeader } from "../tar/options";
-import { createTarPacker as createPacker } from "../tar/packer";
+import { createPacker } from "../tar/packer";
 import type { UnpackOptions } from "../tar/types";
 import { createUnpacker } from "../tar/unpacker";
 import {
@@ -13,6 +13,50 @@ import {
 import type { ParsedTarEntryWithData, TarEntry } from "./types";
 
 const HEADERS_PER_BATCH = 128; // 64 KiB
+
+const createArchiveBuffer = (entryCount: number) => {
+	const chunks: Uint8Array[] = [];
+	const offsets: number[] = [];
+	let length = 0;
+
+	// Batch headers without allocating for the entire archive up front.
+	const batchSize = Math.min(entryCount || 1, HEADERS_PER_BATCH) * BLOCK_SIZE;
+	let headers = new ArrayBuffer(batchSize);
+	let headerOffset = 0;
+
+	return {
+		nextHeaderBlock() {
+			if (headerOffset === headers.byteLength) {
+				headers = new ArrayBuffer(batchSize);
+				headerOffset = 0;
+			}
+
+			const block = new Uint8Array(headers, headerOffset, BLOCK_SIZE);
+			headerOffset += BLOCK_SIZE;
+			return block;
+		},
+
+		write(chunk: Uint8Array | number) {
+			// The final array is zero-filled, so padding and EOF need no copies.
+			if (typeof chunk === "number") {
+				length += chunk;
+				return;
+			}
+
+			const bytes = fixedChunk(chunk);
+			chunks.push(bytes);
+			offsets.push(length);
+			length += bytes.length;
+		},
+
+		toUint8Array() {
+			const archive = new Uint8Array(length);
+			for (let i = 0; i < chunks.length; i++)
+				archive.set(chunks[i], offsets[i]);
+			return archive;
+		},
+	};
+};
 
 /**
  * Packs an array of tar entries into a single `Uint8Array` buffer.
@@ -52,40 +96,22 @@ const HEADERS_PER_BATCH = 128; // 64 KiB
 export async function packTar(
 	entries: readonly (TarEntry | ParsedTarEntryWithData)[],
 ): Promise<Uint8Array<ArrayBuffer>> {
-	// Collect bytes directly. Only streamed bodies need a reader.
-	const chunks: Uint8Array[] = [];
-	let length = 0;
+	const output = createArchiveBuffer(entries.length);
+	const packer = createPacker(output);
 
-	const packer = createPacker((chunk) => {
-		const bytes = fixedChunk(chunk);
-		chunks.push(bytes);
-		length += bytes.length;
-	}, new Uint8Array(BLOCK_SIZE));
-
-	const write = (chunk: Uint8Array) => {
+	const writeBody = (chunk: Uint8Array) => {
 		checkChunk(chunk);
 		if (chunk.length) packer.write(chunk);
 	};
 
-	// Each header needs its own zeroed block until the archive is concatenated.
-	const batchSize =
-		Math.min(entries.length || 1, HEADERS_PER_BATCH) * BLOCK_SIZE;
-	let headers = new Uint8Array(batchSize);
-	let offset = 0;
-
 	for (const entry of entries) {
-		if (offset === headers.length) {
-			headers = new Uint8Array(batchSize);
-			offset = 0;
-		}
-		packer.add(entry.header, headers.subarray(offset, offset + BLOCK_SIZE));
-		offset += BLOCK_SIZE;
+		packer.add(entry.header);
 
 		const body =
 			"body" in entry ? entry.body : (entry as ParsedTarEntryWithData).data;
 
 		if (body instanceof ReadableStream || body instanceof Blob) {
-			await readChunks(body instanceof Blob ? body.stream() : body, write);
+			await readChunks(body instanceof Blob ? body.stream() : body, writeBody);
 		} else if (body) {
 			let chunk: Uint8Array;
 			try {
@@ -96,14 +122,14 @@ export async function packTar(
 				);
 			}
 
-			write(chunk);
+			writeBody(chunk);
 		}
 
 		packer.endEntry();
 	}
 
 	packer.finalize();
-	return concatChunks(chunks, length);
+	return output.toUint8Array();
 }
 
 /**

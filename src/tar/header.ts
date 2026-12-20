@@ -1,7 +1,6 @@
 import { isBodyless } from "./body";
 import { CHECKSUM_BASE, validateChecksum, writeChecksum } from "./checksum";
 import {
-	BLOCK_SIZE_MASK,
 	DEFAULT_DIR_MODE,
 	DEFAULT_FILE_MODE,
 	DIRECTORY,
@@ -42,7 +41,7 @@ import {
 	writeOctal,
 	writeString,
 } from "./encoding";
-import { findUstarSplit, generatePax } from "./pax";
+import { findUstarSplit } from "./pax";
 import type { TarHeader } from "./types";
 
 // Internal header with additional fields needed during parsing.
@@ -270,19 +269,3 @@ export function getMetaParser(
 			return undefined;
 	}
 }
-
-export const writeHeaderBlocks = (
-	header: TarHeader,
-	emit: (chunk: Uint8Array) => void,
-	block: Uint8Array,
-): void => {
-	const base = writeTarHeader(header, block);
-	const pax = generatePax(header);
-	if (pax) {
-		const padding = -pax.paxBody.length & BLOCK_SIZE_MASK;
-		emit(pax.paxHeader);
-		emit(pax.paxBody);
-		if (padding) emit(new Uint8Array(padding));
-	}
-	emit(base);
-};

@@ -1,5 +1,4 @@
 import {
-	BLOCK_SIZE,
 	USTAR_GNAME_SIZE,
 	USTAR_LINKNAME_SIZE,
 	USTAR_MAX_SIZE,
@@ -9,7 +8,6 @@ import {
 	USTAR_UNAME_SIZE,
 } from "./constants";
 import { decoder, encoder } from "./encoding";
-import { writeTarHeader } from "./header";
 import type { TarHeader } from "./types";
 
 const USTAR_SPLIT_MAX_SIZE = USTAR_PREFIX_SIZE + USTAR_NAME_SIZE + 1;
@@ -84,37 +82,32 @@ const encodePaxRecords = (records: Record<string, string>) => {
 	return body ? encoder.encode(body) : null;
 };
 
-const createPaxHeader = (header: TarHeader, size: number) => {
+const createPaxHeader = (header: TarHeader, size: number): TarHeader => {
 	// Truncate at byte 100, even when it splits a UTF-8 code point.
 	const { written } = encoder.encodeInto(`PaxHeader/${header.name}`, scratch);
 	const end = Math.min(written, USTAR_NAME_SIZE);
 	const name = decoder.decode(scratch.subarray(0, end));
 
-	return writeTarHeader(
-		{
-			name,
-			size,
-			type: "pax-header",
-			mode: 0o644,
-			mtime: header.mtime,
-			uname: header.uname,
-			gname: header.gname,
-			uid: header.uid,
-			gid: header.gid,
-		},
-		new Uint8Array(BLOCK_SIZE),
-	);
+	return {
+		name,
+		size,
+		type: "pax-header",
+		mtime: header.mtime,
+		uname: header.uname,
+		gname: header.gname,
+		uid: header.uid,
+		gid: header.gid,
+	};
 };
 
 export function generatePax(header: TarHeader) {
 	const records = getPaxRecords(header);
 	if (!records) return null;
 
-	const paxBody = encodePaxRecords(records);
-	if (!paxBody) return null;
+	const body = encodePaxRecords(records);
+	if (!body) return null;
 
-	const paxHeader = createPaxHeader(header, paxBody.length);
-	return { paxHeader, paxBody };
+	return { header: createPaxHeader(header, body.length), body };
 }
 
 // Tries to split a long path into a USTAR compatible name and prefix.

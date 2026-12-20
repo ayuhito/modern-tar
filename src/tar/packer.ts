@@ -1,21 +1,37 @@
 import { isBodyless } from "./body";
 import { BLOCK_SIZE, BLOCK_SIZE_MASK, USTAR_MAX_SIZE } from "./constants";
-import { writeHeaderBlocks } from "./header";
+import { writeTarHeader } from "./header";
+import { generatePax } from "./pax";
 import type { TarHeader } from "./types";
 
-export const createTarPacker = (
-	onData: (chunk: Uint8Array) => void,
-	padding?: Uint8Array,
-) => {
+interface TarOutput {
+	// Reserve a distinct, zero-filled block for each entry header.
+	nextHeaderBlock(): Uint8Array;
+	/** Numbers represent runs of zero bytes. */
+	write(chunk: Uint8Array | number): void;
+}
+
+// Stream consumers can transfer each header and padding buffer independently.
+export const createStreamPacker = (emit: (chunk: Uint8Array) => void) =>
+	createPacker({
+		nextHeaderBlock: () => new Uint8Array(BLOCK_SIZE),
+		write(chunk) {
+			emit(typeof chunk === "number" ? new Uint8Array(chunk) : chunk);
+		},
+	});
+
+export const createPacker = (output: TarOutput) => {
 	let currentHeader: TarHeader | null = null;
 	let bytesWritten = 0;
 	let finalized = false;
 
+	const writePadding = (size: number) => {
+		const padding = -size & BLOCK_SIZE_MASK;
+		if (padding) output.write(padding);
+	};
+
 	return {
-		add(
-			header: TarHeader,
-			block: Uint8Array = new Uint8Array(BLOCK_SIZE),
-		): void {
+		add(header: TarHeader): void {
 			if (finalized) throw new Error("No new tar entries after finalize.");
 			if (currentHeader !== null)
 				throw new Error(
@@ -37,7 +53,15 @@ export const createTarPacker = (
 				entry.mtime = new Date(0);
 			}
 
-			writeHeaderBlocks(entry, onData, block);
+			const block = writeTarHeader(entry, output.nextHeaderBlock());
+			const pax = generatePax(entry);
+			if (pax) {
+				const paxBlock = writeTarHeader(pax.header, output.nextHeaderBlock());
+				output.write(paxBlock);
+				output.write(pax.body);
+				writePadding(pax.header.size);
+			}
+			output.write(block);
 
 			currentHeader = entry;
 			bytesWritten = 0;
@@ -53,7 +77,7 @@ export const createTarPacker = (
 				);
 
 			bytesWritten = newTotal;
-			onData(chunk);
+			output.write(chunk);
 		},
 
 		endEntry(): void {
@@ -62,18 +86,9 @@ export const createTarPacker = (
 			if (bytesWritten !== currentHeader.size)
 				throw new Error(`Size mismatch for "${currentHeader.name}".`);
 
-			// Add padding to reach 512-byte boundary.
-			const paddingSize = -currentHeader.size & BLOCK_SIZE_MASK;
+			writePadding(currentHeader.size);
 
-			// Only the buffered helper can reuse padding: streaming consumers own their chunks.
-			if (paddingSize > 0)
-				onData(
-					padding?.subarray(0, paddingSize) ?? new Uint8Array(paddingSize),
-				);
-
-			// Reset state.
 			currentHeader = null;
-			bytesWritten = 0;
 		},
 
 		finalize(): void {
@@ -81,9 +96,8 @@ export const createTarPacker = (
 			if (currentHeader !== null)
 				throw new Error("Cannot finalize while an entry is still active");
 
-			// Write two 512-byte zero blocks to mark end of archive
-			// The consumer can transfer or mutate any emitted buffer.
-			onData(new Uint8Array(BLOCK_SIZE * 2));
+			// Two zero blocks mark the end of the archive.
+			output.write(BLOCK_SIZE * 2);
 			finalized = true;
 		},
 	};

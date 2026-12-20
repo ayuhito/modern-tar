@@ -7,7 +7,8 @@ export const checkChunk = (chunk: Uint8Array) => {
 // Native BufferSource consumers require fixed ArrayBuffer views.
 export const fixedChunk = (chunk: Uint8Array): Uint8Array<ArrayBuffer> => {
 	const buffer = chunk.buffer;
-	return buffer instanceof ArrayBuffer && !Reflect.get(buffer, "resizable")
+	return buffer instanceof ArrayBuffer &&
+		!("resizable" in buffer && buffer.resizable)
 		? (chunk as Uint8Array<ArrayBuffer>)
 		: new Uint8Array(chunk);
 };

@@ -255,25 +255,29 @@ describe("PAX format", () => {
 		const z = "長".repeat(400);
 		const generated = generatePax({ name: "file", size: 0, pax: { x, y, z } });
 
-		expect(decoder.decode(generated?.paxBody)).toBe(
+		expect(decoder.decode(generated?.body)).toBe(
 			`99 x=${x}\n101 y=${y}\n1208 z=${z}\n`,
 		);
 	});
 
-	it("truncates the PAX header name at byte 100 without leaking earlier names", () => {
+	it("truncates the PAX header name at byte 100 without leaking earlier names", async () => {
 		const prefix = "a".repeat(89);
 		const pax = { comment: "test" };
-		const long = generatePax({ name: `${prefix}🚀`, size: 0, pax });
-		const short = generatePax({ name: "b", size: 0, pax });
-		if (!long || !short) throw new Error("Expected PAX data");
+		const archive = await packTar([
+			{ header: { name: `${prefix}🚀`, size: 0, pax } },
+			{ header: { name: "b", size: 0, pax } },
+		]);
 
-		// The truncated code point becomes a replacement character. The resulting
-		// name needs the USTAR prefix field to fit.
-		expect(parseUstarHeader(long.paxHeader, true)).toMatchObject({
+		// Each empty entry has a PAX header, one PAX body block and a file header.
+		const first = archive.subarray(0, BLOCK_SIZE);
+		const second = archive.subarray(3 * BLOCK_SIZE, 4 * BLOCK_SIZE);
+
+		// Replacing the split code point with U+FFFD pushes the name past 100 bytes.
+		expect(parseUstarHeader(first, true)).toMatchObject({
 			prefix: "PaxHeader",
 			name: `${prefix}\uFFFD`,
 		});
-		expect(parseUstarHeader(short.paxHeader, true).name).toBe("PaxHeader/b");
+		expect(parseUstarHeader(second, true).name).toBe("PaxHeader/b");
 	});
 
 	it("maps numeric PAX overrides onto a header", () => {
@@ -285,11 +289,10 @@ describe("PAX format", () => {
 			gid,
 			pax: { mtime: "12345.678", size: "0" },
 		});
-		expect(generated).not.toBeNull();
 		if (!generated) throw new Error("Expected PAX data");
 
 		const header = { name: "large.bin", size: 0 };
-		applyOverrides(header, parsePax(generated.paxBody));
+		applyOverrides(header, parsePax(generated.body));
 
 		expect(header).toMatchObject({
 			size,
@@ -333,11 +336,11 @@ describe("PAX format", () => {
 		);
 		const generated = generatePax({ name: "file", size: 0, pax });
 		if (!generated) throw new Error("Expected PAX data");
-		const { paxBody } = generated;
-		const paddedSize = (paxBody.length + BLOCK_SIZE - 1) & ~(BLOCK_SIZE - 1);
+		const { body } = generated;
+		const paddedSize = (body.length + BLOCK_SIZE - 1) & ~(BLOCK_SIZE - 1);
 		const archive = new Uint8Array(BLOCK_SIZE + paddedSize + BLOCK_SIZE * 3);
-		archive.set(createTarHeader({ name: "meta", type, size: paxBody.length }));
-		archive.set(paxBody, BLOCK_SIZE);
+		archive.set(createTarHeader({ name: "meta", type, size: body.length }));
+		archive.set(body, BLOCK_SIZE);
 		archive.set(
 			createTarHeader({ name: "file", size: 0 }),
 			BLOCK_SIZE + paddedSize,
