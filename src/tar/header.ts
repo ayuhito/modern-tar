@@ -164,6 +164,7 @@ export function parseUstarHeader(
 
 	return header;
 }
+
 const PAX_MAPPING: Record<
 	string,
 	[keyof HeaderOverrides, (val: string) => number | string]
@@ -181,55 +182,52 @@ const PAX_MAPPING: Record<
 	gname: ["gname", (v) => v],
 };
 
-// Parses PAX record data into an overrides object.
+const ASCII_ZERO = 48;
+const ASCII_NINE = 57;
+const SPACE = 32;
+const NEWLINE = 10;
+
+// The length in "<length> <key>=<value>\n" counts the entire record in bytes.
+// Values can contain newlines, so only the declared end marks the boundary.
+const readPaxRecord = (buffer: Uint8Array, offset: number) => {
+	let cursor = offset;
+	let length = 0;
+	while (buffer[cursor] >= ASCII_ZERO && buffer[cursor] <= ASCII_NINE) {
+		const digit = buffer[cursor] - ASCII_ZERO;
+		length = length * 10 + digit;
+		cursor++;
+	}
+	if (buffer[cursor] !== SPACE) return null;
+
+	const start = cursor + 1;
+	const end = offset + length;
+	if (end <= start || end > buffer.length || buffer[end - 1] !== NEWLINE)
+		return null;
+
+	return { text: decoder.decode(buffer.subarray(start, end - 1)), end };
+};
+
 export function parsePax(buffer: Uint8Array): HeaderOverrides {
 	const overrides: HeaderOverrides = Object.create(null);
-	const pax: Record<string, string> = Object.create(null);
-	let isPax = false;
 	let offset = 0;
 
 	while (offset < buffer.length) {
-		// Find the first space character to find the length of the record.
-		const spaceIndex = buffer.indexOf(32, offset);
-		if (spaceIndex === -1) break;
+		const record = readPaxRecord(buffer, offset);
+		if (!record) break;
+		offset = record.end;
 
-		// The length is the number before the space.
-		const length = parseInt(
-			decoder.decode(buffer.subarray(offset, spaceIndex)),
-			10,
-		);
+		const separator = record.text.indexOf("=");
+		if (separator <= 0) continue;
 
-		if (!(length > 0)) break;
+		const key = record.text.slice(0, separator);
+		const value = record.text.slice(separator + 1);
+		(overrides.pax ??= Object.create(null))[key] = value;
 
-		const recordEnd = offset + length;
-		const recordStr = decoder.decode(
-			buffer.subarray(spaceIndex + 1, recordEnd - 1),
-		);
-
-		const equalsIndex = recordStr.indexOf("=");
-		if (equalsIndex > 0) {
-			const key = recordStr.slice(0, equalsIndex);
-			const value = recordStr.slice(equalsIndex + 1);
-			pax[key] = value;
-			isPax = true;
-
-			if (Object.hasOwn(PAX_MAPPING, key)) {
-				const mapping = PAX_MAPPING[key];
-				const [targetKey, parser] = mapping;
-				const parsedValue = parser(value);
-
-				// Only assign if the value is valid (e.g., not NaN for numbers).
-				if (typeof parsedValue === "string" || !Number.isNaN(parsedValue)) {
-					(overrides as Record<string, string | number>)[targetKey] =
-						parsedValue;
-				}
-			}
-		}
-
-		offset = recordEnd;
+		if (!Object.hasOwn(PAX_MAPPING, key)) continue;
+		const [field, parse] = PAX_MAPPING[key];
+		const parsed = parse(value);
+		if (!Number.isNaN(parsed)) overrides[field] = parsed;
 	}
-
-	if (isPax) overrides.pax = pax;
 
 	return overrides;
 }
