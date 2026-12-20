@@ -58,12 +58,11 @@ export function unpackTar(
 	let currentFileStream: FileSink | null = null;
 	// File closes overlap parsing, so cancellation must own detached sinks too.
 	const fileStreams = new Set<FileSink>();
-	let needsDrain = false;
+	let canWrite = true;
 	const writeCurrent = (chunk: Uint8Array) => {
 		// biome-ignore lint/style/noNonNullAssertion: Called only while a file entry is active.
-		const writeOk = currentFileStream!.write(chunk);
-		if (!writeOk) needsDrain = true;
-		return writeOk;
+		canWrite = currentFileStream!.write(chunk);
+		return canWrite;
 	};
 	const onFileError = (err: Error) => {
 		if (!writable.destroyed) writable.destroy(err);
@@ -94,50 +93,27 @@ export function unpackTar(
 				// Partial headers and queued disk writes can outlive the write callback.
 				unpacker.write(new Uint8Array(chunk));
 
-				if (unpacker.isEntryActive()) {
-					// State was saved from previous write call, so continue processing.
-					if (currentFileStream) {
-						// Handle if body is not yet processed.
-						while (!unpacker.isBodyComplete()) {
-							needsDrain = false;
-							const fed = unpacker.streamBody(writeCurrent);
-
-							if (needsDrain) await currentFileStream.waitDrain();
-							else if (fed === 0) return; // Need more data.
-						}
-
-						// Body complete, skip padding.
-						if (!unpacker.skipPadding()) return;
-
-						// Padding complete, close file.
-						closeCurrent();
-					} else {
-						// Otherwise, just discard the entry body.
-						if (!unpacker.skipEntry()) {
-							return; // Need more data
-						}
-					}
-				}
-
-				// Process all available headers.
 				while (true) {
-					const header = unpacker.readHeader();
+					// Resume a partial entry or consume one opened in this write.
+					if (currentFileStream) {
+						while (!unpacker.isBodyComplete()) {
+							if (!unpacker.available()) return;
+							unpacker.streamBody(writeCurrent);
+							if (!canWrite) await currentFileStream.waitDrain();
+						}
 
-					// EOF shouldn't happen in write(), but handle it.
-					if (header === undefined || header === null) {
+						if (!unpacker.skipPadding()) return;
+						closeCurrent();
+					} else if (!unpacker.skipEntry()) {
 						return;
 					}
 
-					// Transform header with options.
-					const transformedHeader = transformHeader(header, options);
-					// Filtered out.
-					if (!transformedHeader) {
-						if (!unpacker.skipEntry()) {
-							return;
-						}
+					const header = unpacker.readHeader();
+					if (!header) return;
 
-						continue;
-					}
+					const transformedHeader = transformHeader(header, options);
+					if (!transformedHeader) continue;
+
 					// Prepare filesystem path before writing body.
 					const outPath = await opQueue.add(() =>
 						pathCache.preparePath(transformedHeader),
@@ -164,26 +140,6 @@ export function unpackTar(
 						(pendingFileOpens ??= []).push(
 							currentFileStream.waitDrain().catch((error: Error) => error),
 						);
-
-						// Stream body from unpacker to file.
-						while (!unpacker.isBodyComplete()) {
-							needsDrain = false;
-							const fed = unpacker.streamBody(writeCurrent);
-
-							if (needsDrain) await currentFileStream.waitDrain();
-							else if (fed === 0) return; // Need more data.
-						}
-
-						// Skip padding.
-						if (!unpacker.skipPadding()) return; // Need more data.
-
-						// Close without await.
-						closeCurrent();
-					} else {
-						// No body data or already handled.
-						if (!unpacker.skipEntry()) {
-							return;
-						}
 					}
 				}
 			} catch (err) {
