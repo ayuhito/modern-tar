@@ -316,8 +316,15 @@ describe("PAX format", () => {
 		}
 	});
 
-	it("stops parsing invalid record lengths", () => {
-		expect(parsePax(encoder.encode("-100 path=value\n"))).toEqual({});
+	it.each([
+		"-100 path=value\n",
+		"1 path=value\n",
+		"99 path=value\n",
+		"13x path=bad\n",
+		"12 path=bad!",
+	])("stops at a malformed PAX record %j", (invalid) => {
+		const records = encoder.encode(`12 path=dir\n${invalid}12 path=end\n`);
+		expect(parsePax(records).name).toBe("dir");
 	});
 
 	it("rejects metadata bodies above the parser limit", () => {
