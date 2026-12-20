@@ -25,8 +25,8 @@ export const createUnpacker = (options: DecoderOptions = {}) => {
 		padding: number;
 	} | null = null;
 
-	const paxGlobals: HeaderOverrides = {};
-	let nextEntryOverrides: HeaderOverrides = {};
+	let globalOverrides: HeaderOverrides | undefined;
+	let localOverrides: HeaderOverrides | undefined;
 
 	const unpacker = {
 		isEntryActive: (): boolean => currentEntry !== null,
@@ -141,25 +141,25 @@ export const createUnpacker = (options: DecoderOptions = {}) => {
 					const overrides = metaParser(
 						metaBlock.subarray(0, internalHeader.size),
 					);
-					// Local PAX attributes apply only to the immediately following header.
-					if (nextEntryOverrides.pax) nextEntryOverrides = {};
 
-					// Store the overrides for the next entry or globally for PAX global headers.
-					const target =
-						internalHeader.type === "pax-global-header"
-							? paxGlobals
-							: nextEntryOverrides;
+					// An intervening metadata header ends a local PAX override.
+					// GNU long names and link targets can span multiple headers.
+					if (localOverrides?.pax) localOverrides = undefined;
 
-					// Global attributes are copied into every following entry.
-					if (
-						target === paxGlobals &&
-						overrides.pax &&
-						Object.keys(overrides.pax).length > MAX_GLOBAL_PAX_KEYS
-					)
-						throw new Error("Too many global attributes.");
+					if (internalHeader.type === "pax-global-header") {
+						if (
+							overrides.pax &&
+							Object.keys(overrides.pax).length > MAX_GLOBAL_PAX_KEYS
+						)
+							throw new Error("Too many global attributes.");
 
-					for (const key in overrides) target[key] = overrides[key];
-
+						globalOverrides ??= {};
+						Object.assign(globalOverrides, overrides);
+					} else if (localOverrides) {
+						Object.assign(localOverrides, overrides);
+					} else {
+						localOverrides = overrides;
+					}
 					continue;
 				}
 
@@ -170,8 +170,12 @@ export const createUnpacker = (options: DecoderOptions = {}) => {
 				if (internalHeader.prefix)
 					header.name = `${internalHeader.prefix}/${header.name}`;
 
-				applyOverrides(header, paxGlobals);
-				applyOverrides(header, nextEntryOverrides);
+				// Local attributes override globals for this entry only.
+				if (globalOverrides) applyOverrides(header, globalOverrides);
+				if (localOverrides) {
+					applyOverrides(header, localOverrides);
+					localOverrides = undefined;
+				}
 
 				let archiveSize = header.size;
 				if (isBodyless(header)) {
@@ -181,8 +185,6 @@ export const createUnpacker = (options: DecoderOptions = {}) => {
 					header.type = DIRECTORY;
 					header.size = 0;
 				}
-
-				nextEntryOverrides = {}; // Reset for the next entry.
 
 				// Set up state for body processing.
 				currentEntry = {
