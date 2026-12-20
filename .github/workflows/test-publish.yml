@@ -7,6 +7,8 @@ permissions:
 
 jobs:
   publish:
+    # Same-repository PRs already publish on push. Fork pushes don't run here.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
