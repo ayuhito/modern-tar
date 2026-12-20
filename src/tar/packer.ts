@@ -67,7 +67,9 @@ export const createPacker = (output: TarOutput) => {
 			bytesWritten = 0;
 		},
 
-		write(chunk: Uint8Array): void {
+		// The output may retain or transfer the original buffer.
+		// Validate the size before copying caller-owned bytes.
+		write(chunk: Uint8Array, mode: "copy" | "direct" = "direct"): void {
 			if (!currentHeader) throw new Error("No active tar entry.");
 
 			const newTotal = bytesWritten + chunk.length;
@@ -77,7 +79,7 @@ export const createPacker = (output: TarOutput) => {
 				);
 
 			bytesWritten = newTotal;
-			output.write(chunk);
+			output.write(mode === "copy" ? new Uint8Array(chunk) : chunk);
 		},
 
 		endEntry(): void {

@@ -2,8 +2,9 @@ import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
+import { Readable } from "node:stream";
 import { buffer, text } from "node:stream/consumers";
-import { pipeline } from "node:stream/promises";
+import { finished, pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect } from "vitest";
 import {
@@ -19,6 +20,16 @@ import {
 } from "../../src/web";
 import { it } from "../helpers/test";
 import { writeTree } from "../helpers/tree";
+
+const transferArchive = async (archive: Readable) => {
+	const chunks: Uint8Array[] = [];
+	archive.on("data", (chunk: Buffer) => {
+		chunks.push(structuredClone(chunk, { transfer: [chunk.buffer] }));
+		expect(chunk.byteLength).toBe(0);
+	});
+	await finished(archive);
+	return unpackTarBuffer(Buffer.concat(chunks), { strict: true });
+};
 
 // Helper to get mtime in seconds, like in tar headers
 const mtime = (stat: { mtime: Date }) =>
@@ -368,6 +379,30 @@ describe("pack", () => {
 		expect(archiveText).not.toContain("XXXXXXXXXXXX");
 	});
 
+	it.for(["content", "stream"] as const)(
+		"isolates %s buffers from consumers that transfer archive chunks",
+		async (type) => {
+			const bytes = Buffer.from("private");
+			// Force a PAX body whose buffer is transferred before its padding is emitted.
+			const target = "x".repeat(101);
+			const archive = packTar([
+				type === "content"
+					? { type, content: bytes, target }
+					: {
+							type,
+							content: Readable.from([bytes]),
+							target,
+							size: bytes.length,
+						},
+			]);
+
+			const [entry] = await transferArchive(archive);
+			expect(entry.header.name).toBe(target);
+			expect(entry.data).toEqual(Uint8Array.from(bytes));
+			expect(bytes.toString()).toBe("private");
+		},
+	);
+
 	it.skipIf(process.platform === "win32")(
 		"skips files swapped after validation",
 		async ({ tmpDir }) => {
@@ -425,6 +460,18 @@ describe("pack", () => {
 			original,
 		);
 	});
+
+	it.for([2048, 8 * 1024 * 1024 + 1])(
+		"allows transferring emitted buffers while packing a %i-byte file",
+		async (size, { tmpDir }) => {
+			const body = Buffer.alloc(size, 42);
+			body[size - 1] = 99;
+			await fsp.writeFile(path.join(tmpDir, "file.bin"), body);
+
+			const [entry] = await transferArchive(packTar(tmpDir));
+			expect(entry.data && body.equals(entry.data)).toBe(true);
+		},
+	);
 
 	it("handles partial reads from small files", async ({ tmpDir }) => {
 		const file = path.join(tmpDir, "file.txt");
