@@ -30,7 +30,7 @@ export function generatePax(header: TarHeader): {
 	paxHeader: Uint8Array;
 	paxBody: Uint8Array;
 } | null {
-	const paxRecords: Record<string, string> = {};
+	let paxRecords: Record<string, string> = {};
 
 	// Check max filename length (using byte length for multi-byte safety).
 	if (isUtf8TooLong(header.name, USTAR_NAME_SIZE)) {
@@ -67,11 +67,11 @@ export function generatePax(header: TarHeader): {
 
 	// Add any user-provided PAX attributes.
 	if (header.pax) {
-		Object.assign(paxRecords, header.pax);
+		paxRecords = { ...paxRecords, ...header.pax };
 	}
 
 	// Keep PAX size consistent with the entry body.
-	if (header.size > USTAR_MAX_SIZE || "size" in paxRecords) {
+	if (header.size > USTAR_MAX_SIZE || Object.hasOwn(paxRecords, "size")) {
 		paxRecords.size = String(header.size);
 	}
 
