@@ -246,8 +246,8 @@ export function applyOverrides(
 	if (overrides.gid !== undefined) header.gid = overrides.gid;
 	if (overrides.uname !== undefined) header.uname = overrides.uname;
 	if (overrides.gname !== undefined) header.gname = overrides.gname;
-	if (overrides.pax)
-		header.pax = Object.assign({}, header.pax ?? {}, overrides.pax);
+	// Spread defines arbitrary attribute names (including __proto__) as data.
+	if (overrides.pax) header.pax = { ...header.pax, ...overrides.pax };
 }
 
 // Gets the appropriate meta header parser for a given entry type.
