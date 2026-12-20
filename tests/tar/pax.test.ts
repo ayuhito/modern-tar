@@ -6,7 +6,11 @@ import {
 	USTAR_MAX_UID_GID,
 } from "../../src/tar/constants";
 import { decoder, encoder } from "../../src/tar/encoding";
-import { applyOverrides, parsePax } from "../../src/tar/header";
+import {
+	applyOverrides,
+	parsePax,
+	parseUstarHeader,
+} from "../../src/tar/header";
 import { generatePax } from "../../src/tar/pax";
 import { createUnpacker } from "../../src/tar/unpacker";
 import { packTar, unpackTar } from "../../src/web";
@@ -243,6 +247,33 @@ describe("PAX format", () => {
 			empty: "",
 			comment: "line one\nline two\t🚀",
 		});
+	});
+
+	it("counts UTF-8 bytes across length digit boundaries and large records", () => {
+		const x = "長".repeat(31);
+		const y = `${x}a`;
+		const z = "長".repeat(400);
+		const generated = generatePax({ name: "file", size: 0, pax: { x, y, z } });
+
+		expect(decoder.decode(generated?.paxBody)).toBe(
+			`99 x=${x}\n101 y=${y}\n1208 z=${z}\n`,
+		);
+	});
+
+	it("truncates the PAX header name at byte 100 without leaking earlier names", () => {
+		const prefix = "a".repeat(89);
+		const pax = { comment: "test" };
+		const long = generatePax({ name: `${prefix}🚀`, size: 0, pax });
+		const short = generatePax({ name: "b", size: 0, pax });
+		if (!long || !short) throw new Error("Expected PAX data");
+
+		// The truncated code point becomes a replacement character. The resulting
+		// name needs the USTAR prefix field to fit.
+		expect(parseUstarHeader(long.paxHeader, true)).toMatchObject({
+			prefix: "PaxHeader",
+			name: `${prefix}\uFFFD`,
+		});
+		expect(parseUstarHeader(short.paxHeader, true).name).toBe("PaxHeader/b");
 	});
 
 	it("maps numeric PAX overrides onto a header", () => {

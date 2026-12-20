@@ -1,6 +1,7 @@
 import {
 	BLOCK_SIZE,
 	USTAR_GNAME_SIZE,
+	USTAR_LINKNAME_SIZE,
 	USTAR_MAX_SIZE,
 	USTAR_MAX_UID_GID,
 	USTAR_NAME_SIZE,
@@ -15,99 +16,84 @@ const USTAR_SPLIT_MAX_SIZE = USTAR_PREFIX_SIZE + USTAR_NAME_SIZE + 1;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: The full ASCII byte range is intentional.
 const NON_ASCII = /[^\x00-\x7f]/;
 
-function isUtf8TooLong(value: string, limit: number): boolean {
+// Only used synchronously. Neither the PAX body nor a header retains this buffer.
+const scratch = new Uint8Array(1024);
+
+const utf8Length = (value: string) => {
+	if (!NON_ASCII.test(value)) return value.length;
+
+	const { read, written } = encoder.encodeInto(value, scratch);
+	return read === value.length ? written : encoder.encode(value).length;
+};
+
+const isUtf8TooLong = (value: string, limit: number) => {
 	// UTF-16 length gives cheap lower and upper bounds for UTF-8 bytes.
 	if (value.length * 3 <= limit) return false;
 	if (value.length > limit) return true;
+	return utf8Length(value) > limit;
+};
 
-	// Medium-length ASCII is exact; measure Unicode strings.
-	if (!NON_ASCII.test(value)) return false;
-	return encoder.encode(value).length > limit;
-}
+const getPaxRecords = (header: TarHeader) => {
+	// Ordinary USTAR entries need no record object.
+	let records: Record<string, string> | undefined;
+	const set = (key: string, value: string) => {
+		records ??= {};
+		records[key] = value;
+	};
 
-// Checks a tar header for fields that exceed USTAR limits and generates a PAX header entry if necessary.
-export function generatePax(header: TarHeader): {
-	paxHeader: Uint8Array;
-	paxBody: Uint8Array;
-} | null {
-	let paxRecords: Record<string, string> = {};
+	if (
+		isUtf8TooLong(header.name, USTAR_NAME_SIZE) &&
+		!findUstarSplit(header.name)
+	) {
+		set("path", header.name);
+	}
+	if (header.linkname && isUtf8TooLong(header.linkname, USTAR_LINKNAME_SIZE))
+		set("linkpath", header.linkname);
 
-	// Check max filename length (using byte length for multi-byte safety).
-	if (isUtf8TooLong(header.name, USTAR_NAME_SIZE)) {
-		const split = findUstarSplit(header.name);
+	if (header.uname && isUtf8TooLong(header.uname, USTAR_UNAME_SIZE))
+		set("uname", header.uname);
+	if (header.gname && isUtf8TooLong(header.gname, USTAR_GNAME_SIZE))
+		set("gname", header.gname);
+	if (header.uid != null && header.uid > USTAR_MAX_UID_GID)
+		set("uid", String(header.uid));
+	if (header.gid != null && header.gid > USTAR_MAX_UID_GID)
+		set("gid", String(header.gid));
 
-		// If a valid USTAR split is not possible, we must use a PAX record.
-		if (split === null) {
-			paxRecords.path = header.name;
-		}
+	// Explicit attributes win, except size must match the entry body.
+	if (header.pax) records = { ...records, ...header.pax };
+	const hasSize = records && Object.hasOwn(records, "size");
+	if (header.size > USTAR_MAX_SIZE || hasSize) set("size", String(header.size));
+
+	return records;
+};
+
+const encodePaxRecords = (records: Record<string, string>) => {
+	let body = "";
+	for (const key of Object.keys(records)) {
+		const field = ` ${key}=${records[key]}\n`;
+		const bytes = utf8Length(field);
+
+		// The length includes its own digits. For 98 bytes, the estimate
+		// is 100, which needs three digits, so the actual length is 101.
+		const estimate = bytes + String(bytes).length;
+		const length = bytes + String(estimate).length;
+		body += `${length}${field}`;
 	}
 
-	// Check max linkname length.
-	if (header.linkname && isUtf8TooLong(header.linkname, USTAR_NAME_SIZE)) {
-		paxRecords.linkpath = header.linkname;
-	}
+	// An explicit but empty pax object has no records to emit.
+	return body ? encoder.encode(body) : null;
+};
 
-	// Check user/group names.
-	if (header.uname && isUtf8TooLong(header.uname, USTAR_UNAME_SIZE)) {
-		paxRecords.uname = header.uname;
-	}
+const createPaxHeader = (header: TarHeader, size: number) => {
+	// Truncate at byte 100, even when it splits a UTF-8 code point.
+	const { written } = encoder.encodeInto(`PaxHeader/${header.name}`, scratch);
+	const end = Math.min(written, USTAR_NAME_SIZE);
+	const name = decoder.decode(scratch.subarray(0, end));
 
-	if (header.gname && isUtf8TooLong(header.gname, USTAR_GNAME_SIZE)) {
-		paxRecords.gname = header.gname;
-	}
-
-	// Check UID/GID values.
-	if (header.uid != null && header.uid > USTAR_MAX_UID_GID) {
-		paxRecords.uid = String(header.uid);
-	}
-
-	if (header.gid != null && header.gid > USTAR_MAX_UID_GID) {
-		paxRecords.gid = String(header.gid);
-	}
-
-	// Add any user-provided PAX attributes.
-	if (header.pax) {
-		paxRecords = { ...paxRecords, ...header.pax };
-	}
-
-	// Keep PAX size consistent with the entry body.
-	if (header.size > USTAR_MAX_SIZE || Object.hasOwn(paxRecords, "size")) {
-		paxRecords.size = String(header.size);
-	}
-
-	const paxEntries = Object.entries(paxRecords);
-
-	// If no PAX records were generated, we're done.
-	if (paxEntries.length === 0) {
-		return null;
-	}
-
-	// Else, format PAX records into a string.
-	const paxBody = encoder.encode(
-		paxEntries
-			.map(([key, value]) => {
-				const record = `${key}=${value}\n`;
-
-				// Get byte length to handle multi byte Unicode characters correctly.
-				const partLength = encoder.encode(record).length + 1; // +1 for the space
-				let totalLength = partLength + String(partLength).length;
-
-				// Calculate again to handle the new length increase.
-				totalLength = partLength + String(totalLength).length;
-
-				return `${totalLength} ${record}`;
-			})
-			.join(""),
-	);
-
-	const paxHeader = writeTarHeader(
+	return writeTarHeader(
 		{
-			// We decode like this specifically to ensure no multi-byte chars sneak in
-			// and exceed 100 bytes.
-			name: decoder.decode(
-				encoder.encode(`PaxHeader/${header.name}`).slice(0, 100),
-			),
-			size: paxBody.length,
+			name,
+			size,
 			type: "pax-header",
 			mode: 0o644,
 			mtime: header.mtime,
@@ -118,7 +104,16 @@ export function generatePax(header: TarHeader): {
 		},
 		new Uint8Array(BLOCK_SIZE),
 	);
+};
 
+export function generatePax(header: TarHeader) {
+	const records = getPaxRecords(header);
+	if (!records) return null;
+
+	const paxBody = encodePaxRecords(records);
+	if (!paxBody) return null;
+
+	const paxHeader = createPaxHeader(header, paxBody.length);
 	return { paxHeader, paxBody };
 }
 
