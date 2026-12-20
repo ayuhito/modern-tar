@@ -267,23 +267,29 @@ describe("PAX format", () => {
 		});
 	});
 
-	it("applies global PAX records to following entries", async () => {
-		const paxBody = encoder.encode("18 comment=global\n");
-		const globalHeader = createTarHeader({
-			name: "GlobalHead",
-			type: "pax-global-header",
-			size: paxBody.length,
-		});
-		const fileArchive = await packTar([
-			{ header: { name: "file.txt", size: 1 }, body: "x" },
+	it("isolates global PAX attributes and applies local overrides only once", async () => {
+		const body = encoder.encode("18 comment=global\n");
+		const archive = await packTar([
+			{
+				header: {
+					name: "global",
+					type: "pax-global-header",
+					size: body.length,
+				},
+				body,
+			},
+			{ header: { name: "first", size: 0 } },
+			{ header: { name: "second", size: 0, pax: { comment: "local" } } },
+			{ header: { name: "third", size: 0 } },
 		]);
-		const archive = new Uint8Array(BLOCK_SIZE * 2 + fileArchive.length);
-		archive.set(globalHeader);
-		archive.set(paxBody, BLOCK_SIZE);
-		archive.set(fileArchive, BLOCK_SIZE * 2);
 
-		const [entry] = await unpackTar(archive);
-		expect(entry.header.pax?.comment).toBe("global");
+		const entries = await unpackTar(archive, { strict: true });
+		expect(entries.map(({ header }) => header.pax?.comment)).toEqual([
+			"global",
+			"local",
+			"global",
+		]);
+		expect(entries[0].header.pax).not.toBe(entries[2].header.pax);
 	});
 
 	it.each([
