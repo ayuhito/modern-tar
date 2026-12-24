@@ -230,6 +230,23 @@ describe("pack lifecycle", () => {
 		},
 	);
 
+	it("leaves queued streams untouched when a concurrent job fails", async () => {
+		const queued = Readable.from(["c"]);
+		const output = packTar(
+			[
+				streamSource(Readable.from(["a"]), "skip", 1),
+				streamSource(Readable.from(["b"]), "invalid", 0),
+				streamSource(queued, "queued", 1),
+			],
+			{ concurrency: 2, filter: (name) => name !== "skip" },
+		);
+		const errors = captureErrors(output);
+		await closed(output);
+
+		expect(errors).toEqual([new Error("Streams require a positive size.")]);
+		expect(queued.destroyed).toBe(false);
+	});
+
 	it("does not open files after cancellation from a filter", async ({
 		tmpDir,
 	}) => {
