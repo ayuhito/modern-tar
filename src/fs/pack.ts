@@ -7,7 +7,7 @@ import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { normalizeBody } from "../tar/body";
 import { DIRECTORY, FILE, LINK, SYMLINK } from "../tar/constants";
-import { createTarPacker } from "../tar/packer";
+import { createStreamPacker } from "../tar/packer";
 import type { TarHeader } from "../tar/types";
 import { normalizeName } from "./path";
 import type { PackOptionsFS, TarSource } from "./types";
@@ -135,7 +135,7 @@ export function packTar(
 	});
 	const onError = (error: Error) => stream.destroy(error);
 
-	const packer = createTarPacker((chunk) => {
+	const packer = createStreamPacker((chunk) => {
 		if (stream.destroyed) throw cancelError;
 		if (!stream.push(Buffer.from(chunk)) && !drain) {
 			drain = new Promise<void>((resolve) => {

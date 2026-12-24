@@ -1,4 +1,4 @@
-import { createTarPacker as createPacker } from "../tar/packer";
+import { createStreamPacker } from "../tar/packer";
 import type { TarHeader } from "../tar/types";
 import { checkChunk, fixedChunk } from "./stream-utils";
 
@@ -111,8 +111,9 @@ export function createTarPacker(): {
 	readable: ReadableStream<Uint8Array<ArrayBuffer>>;
 	controller: TarPackController;
 } {
-	let streamController: ReadableStreamController<Uint8Array<ArrayBuffer>>;
-	let packer: ReturnType<typeof createPacker>;
+	let streamController: ReadableStreamDefaultController<
+		Uint8Array<ArrayBuffer>
+	>;
 	let bodyController: WritableStreamDefaultController | null = null;
 	let resume: (() => void) | null = null;
 	let drain: Promise<void> | null = null;
@@ -169,15 +170,6 @@ export function createTarPacker(): {
 	const source: UnderlyingDefaultSource<Uint8Array<ArrayBuffer>> = {
 		start(controller) {
 			streamController = controller;
-			packer = createPacker((chunk) => {
-				controller.enqueue(fixedChunk(chunk));
-
-				if ((controller.desiredSize ?? 1) <= 0) {
-					drain ||= new Promise<void>((resolve) => {
-						resume = resolve;
-					});
-				}
-			});
 		},
 		pull: unblock,
 		cancel(reason = AbortSignal.abort().reason) {
@@ -188,6 +180,16 @@ export function createTarPacker(): {
 		source,
 		new ByteLengthQueuingStrategy({ highWaterMark: 8 * 1024 * 1024 }),
 	);
+
+	const packer = createStreamPacker((chunk) => {
+		streamController.enqueue(fixedChunk(chunk));
+
+		if ((streamController.desiredSize ?? 1) <= 0) {
+			drain ||= new Promise<void>((resolve) => {
+				resume = resolve;
+			});
+		}
+	});
 
 	const packController: TarPackController = {
 		add(header: TarHeader): WritableStream<Uint8Array> {
@@ -216,7 +218,7 @@ export function createTarPacker(): {
 				},
 
 				close() {
-					const result = emit(() => packer.endEntry());
+					const result = emit(packer.endEntry);
 					if (!result) {
 						bodyController = null;
 						return;
@@ -244,9 +246,7 @@ export function createTarPacker(): {
 			}
 		},
 
-		error(err: unknown) {
-			stop(err);
-		},
+		error: stop,
 	};
 
 	return { readable, controller: packController };

@@ -41,28 +41,24 @@ describe("PAX properties", () => {
 				size: 0,
 				pax: { comment, custom },
 			});
-			expect(generated).not.toBeNull();
 			if (!generated) throw new Error("Expected PAX data");
 
+			const { body } = generated;
 			let offset = 0;
-			while (offset < generated.paxBody.length) {
-				const space = generated.paxBody.indexOf(0x20, offset);
+			while (offset < body.length) {
+				const space = body.indexOf(0x20, offset);
 				expect(space).toBeGreaterThan(offset);
-				const length = Number(
-					decoder.decode(generated.paxBody.subarray(offset, space)),
-				);
+				const length = Number(decoder.decode(body.subarray(offset, space)));
 				const end = offset + length;
-				expect(end).toBeLessThanOrEqual(generated.paxBody.length);
-				expect(generated.paxBody[end - 1]).toBe(0x0a);
+				expect(end).toBeLessThanOrEqual(body.length);
+				expect(body[end - 1]).toBe(0x0a);
 				expect(
-					encoder.encode(
-						decoder.decode(generated.paxBody.subarray(offset, end)),
-					),
+					encoder.encode(decoder.decode(body.subarray(offset, end))),
 				).toHaveLength(length);
 				offset = end;
 			}
-			expect(offset).toBe(generated.paxBody.length);
-			expect(parsePax(generated.paxBody).pax).toEqual({
+			expect(offset).toBe(body.length);
+			expect(parsePax(body).pax).toEqual({
 				path,
 				comment,
 				custom,
