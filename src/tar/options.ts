@@ -17,6 +17,7 @@ const stripPath = (p: string, n: number): string => {
 export const transformHeader = (
 	header: TarHeader,
 	options: UnpackOptions,
+	isCancelled?: () => boolean,
 ): TarHeader | null => {
 	const { strip, filter, map } = options;
 	if (!strip && !filter && !map) return header;
@@ -39,7 +40,10 @@ export const transformHeader = (
 		}
 	}
 
-	if (filter?.(header) === false) return null; // Skip filtered entry
+	if (filter?.(header) === false) return null;
+
+	// A filter can cancel extraction even when it accepts the entry.
+	if (map && isCancelled?.()) return null;
 
 	const result = map ? map(header) : header;
 
