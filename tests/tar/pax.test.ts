@@ -18,6 +18,25 @@ import { createTarHeader } from "../helpers/packer";
 import { PAX_TAR, UNICODE_TAR } from "../web/fixtures";
 
 describe("PAX format", () => {
+	it.each([false, true])(
+		"waits for an incomplete metadata block until input ends (strict: %s)",
+		(strict) => {
+			const unpacker = createUnpacker({ strict });
+			unpacker.write(
+				createTarHeader({ name: "meta", type: "pax-header", size: 8 }),
+			);
+			unpacker.write(new Uint8Array(BLOCK_SIZE - 1));
+			expect(unpacker.readHeader()).toBeNull();
+
+			unpacker.end();
+			if (strict)
+				expect(() => unpacker.readHeader()).toThrow(
+					"Tar archive is truncated.",
+				);
+			else expect(unpacker.readHeader()).toBeUndefined();
+		},
+	);
+
 	it.each([
 		[new Date(-1), "-1"],
 		[new Date(0), undefined],
