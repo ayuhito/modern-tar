@@ -49,72 +49,49 @@ export function createTarDecoder(options: DecoderOptions = {}): {
 	let bodyController: ReadableStreamDefaultController<Uint8Array> | null = null;
 	let pumping = false;
 	let blocked = false;
-	let resume: (() => void) | null = null;
-	let abortHooked = false;
-	// We can parse the two zero EOF blocks before the writable side actually closes.
-	// Keeping these states separate lets strict mode reject non-zero trailing bytes.
-	let eofReached = false;
+	let input: WritableStreamDefaultController;
+	let drain:
+		| { resolve: () => void; reject: (reason: unknown) => void }
+		| undefined;
 	let sourceEnded = false;
-	let closed = false;
+
 	const unblock = () => {
-		resume?.();
-		resume = null;
+		drain?.resolve();
+		drain = undefined;
 	};
 
 	const closeBody = () => {
-		try {
-			bodyController?.close();
-		} catch {}
+		bodyController?.close();
 		bodyController = null;
 	};
 
 	const fail = (reason: unknown) => {
-		if (closed) return;
-		closed = true;
-
-		try {
-			bodyController?.error(reason);
-		} catch {}
+		if (!controller) return;
+		bodyController?.error(reason);
 		bodyController = null;
-
-		try {
-			// biome-ignore lint/style/noNonNullAssertion: Closed flg checks.
-			controller!.error(reason);
-		} catch {}
+		controller.error(reason);
 		controller = null;
-		unblock();
-	};
 
-	const finish = () => {
-		if (closed) return;
-		closed = true;
-		closeBody();
-
-		try {
-			// biome-ignore lint/style/noNonNullAssertion: Closed flag checks.
-			controller!.close();
-		} catch {}
-		controller = null;
-		unblock();
+		// A pull can discover invalid data while the source is idle or blocked.
+		// Error the writable and reject any write already in progress.
+		input.error(reason);
+		drain?.reject(reason);
+		drain = undefined;
 	};
 
 	const pump = () => {
-		if (pumping || closed || !controller) return;
+		if (pumping || !controller) return;
 		blocked = false;
 		pumping = true;
 
 		try {
 			while (true) {
-				if (eofReached) {
-					if (sourceEnded) finish();
-					break;
-				}
-
 				if (unpacker.isEntryActive()) {
-					if (sourceEnded && !unpacker.canFinish()) {
-						if (strict) throw new Error("Tar archive is truncated.");
-						finish();
-						break;
+					if (sourceEnded) {
+						// Strict mode rejects truncation in finish(). Otherwise let
+						// the reader drain every fragment received before input ended.
+						if (!unpacker.available()) break;
+						if (strict && !unpacker.canFinish()) break;
 					}
 
 					const body = bodyController;
@@ -146,23 +123,8 @@ export function createTarDecoder(options: DecoderOptions = {}): {
 						break;
 					}
 
-					// If entry is not active, try to read the next header.
 					const header = unpacker.readHeader();
-					if (header === null) {
-						if (sourceEnded) finish();
-						break;
-					}
-
-					if (header === undefined) {
-						if (sourceEnded) {
-							unpacker.finish();
-							finish();
-							break;
-						}
-
-						eofReached = true;
-						break;
-					}
+					if (header == null) break;
 
 					let entryController: ReadableStreamDefaultController<Uint8Array>;
 					controller.enqueue({
@@ -187,6 +149,14 @@ export function createTarDecoder(options: DecoderOptions = {}): {
 					});
 				}
 			}
+
+			// Even after the EOF blocks, strict mode must check any later writes.
+			if (sourceEnded && !blocked) {
+				unpacker.finish();
+				closeBody();
+				controller.close();
+				controller = null;
+			}
 		} catch (error) {
 			fail(error);
 			throw error;
@@ -194,7 +164,7 @@ export function createTarDecoder(options: DecoderOptions = {}): {
 			pumping = false;
 		}
 
-		if (resume && (!blocked || unpacker.available() < RESUME_LIMIT)) unblock();
+		if (drain && (!blocked || unpacker.available() < RESUME_LIMIT)) unblock();
 	};
 
 	return {
@@ -205,9 +175,14 @@ export function createTarDecoder(options: DecoderOptions = {}): {
 				},
 				pull: pump,
 				cancel(reason) {
-					unpacker.end();
-					if (reason !== undefined) fail(reason);
-					else finish();
+					if (reason === undefined) {
+						closeBody();
+						reason = new DOMException(
+							"The operation was aborted.",
+							"AbortError",
+						);
+					}
+					fail(reason);
 				},
 			},
 			{
@@ -218,17 +193,24 @@ export function createTarDecoder(options: DecoderOptions = {}): {
 		),
 
 		writable: new WritableStream<Uint8Array>({
-			write(chunk, controller) {
+			start(controller) {
+				input = controller;
+			},
+			write(chunk) {
 				try {
 					unpacker.write(chunk);
 					pump();
-					if (blocked && unpacker.available() >= BUFFER_LIMIT) {
-						if (!abortHooked) {
-							controller.signal.onabort = unblock;
-							abortHooked = true;
-						}
-						return new Promise<void>((resolve) => (resume = resolve));
-					}
+					if (!blocked || unpacker.available() < BUFFER_LIMIT) return;
+
+					// Without an abort signal a pending write could hang forever.
+					// Keep the same buffer limit on older streams implementations.
+					const { signal } = input;
+					if (!signal)
+						throw new Error("Decoder buffer full without abort signal.");
+					signal.onabort ??= unblock;
+					return new Promise<void>((resolve, reject) => {
+						drain = { resolve, reject };
+					});
 				} catch (error) {
 					fail(error);
 					throw error;
@@ -236,19 +218,12 @@ export function createTarDecoder(options: DecoderOptions = {}): {
 			},
 
 			close() {
-				try {
-					sourceEnded = true;
-					unpacker.end();
-					pump();
-				} catch (error) {
-					fail(error);
-					throw error;
-				}
+				sourceEnded = true;
+				unpacker.end();
+				pump();
 			},
 
-			abort(reason) {
-				fail(reason);
-			},
+			abort: fail,
 		}),
 	};
 }
