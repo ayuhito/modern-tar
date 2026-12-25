@@ -6,7 +6,14 @@ import * as path from "node:path";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { normalizeBody } from "../tar/body";
-import { DIRECTORY, FILE, LINK, SYMLINK } from "../tar/constants";
+import {
+	DEFAULT_DIR_MODE,
+	DEFAULT_FILE_MODE,
+	DIRECTORY,
+	FILE,
+	LINK,
+	SYMLINK,
+} from "../tar/constants";
 import { createStreamPacker } from "../tar/packer";
 import type { TarHeader } from "../tar/types";
 import { normalizeName } from "./path";
@@ -42,6 +49,39 @@ const STAT_FIELDS = [
 	"blocks",
 ] as const;
 
+const STAT_TIMES = ["atime", "mtime", "ctime", "birthtime"] as const;
+
+const setStatTime = (
+	stat: fs.Stats,
+	field: (typeof STAT_TIMES)[number],
+	ms: number,
+) => {
+	stat[`${field}Ms`] = ms;
+	// Node 18 and 20 store dates directly instead of using getters.
+	if (!(field in fs.Stats.prototype)) stat[field] = new Date(Math.round(ms));
+};
+
+// In-memory sources have no disk identity or allocation. Use the archive
+// permissions plus the type bits required by the native Stats predicates.
+const sourceStats = (
+	header: TarHeader & { mtime: Date; uid: number; gid: number },
+): fs.Stats => {
+	const stat: fs.Stats = Object.create(fs.Stats.prototype);
+	const directory = header.type === DIRECTORY;
+	const mode =
+		header.mode ?? (directory ? DEFAULT_DIR_MODE : DEFAULT_FILE_MODE);
+	stat.mode =
+		(mode & 0o7777) | (directory ? fs.constants.S_IFDIR : fs.constants.S_IFREG);
+	stat.size = header.size;
+	stat.uid = header.uid;
+	stat.gid = header.gid;
+	stat.nlink = 1;
+	stat.dev = stat.ino = stat.rdev = stat.blocks = stat.blksize = 0;
+	const ms = header.mtime.getTime();
+	for (const field of STAT_TIMES) setStatTime(stat, field, ms);
+	return stat;
+};
+
 // Filters get numeric Stats without another lookup. Keep exact device and
 // inode values private for identity checks and hardlink matching.
 const filterStats = (stat: fs.BigIntStats): fs.Stats => {
@@ -49,7 +89,7 @@ const filterStats = (stat: fs.BigIntStats): fs.Stats => {
 	for (const field of STAT_FIELDS) result[field] = Number(stat[field]);
 
 	// BigInt milliseconds are truncated. Match numeric lstat() precision.
-	for (const field of ["atime", "mtime", "ctime", "birthtime"] as const) {
+	for (const field of STAT_TIMES) {
 		const ns = stat[`${field}Ns`];
 		let seconds = ns / 1_000_000_000n;
 		let nanos = ns % 1_000_000_000n;
@@ -59,10 +99,7 @@ const filterStats = (stat: fs.BigIntStats): fs.Stats => {
 			nanos += 1_000_000_000n;
 		}
 		const ms = Number(seconds) * 1000 + Number(nanos) / 1_000_000;
-		result[`${field}Ms`] = ms;
-		// Node 18 and 20 store dates directly instead of using getters.
-		if (!(field in fs.Stats.prototype))
-			result[field] = new Date(Math.round(ms));
+		setStatTime(result, field, ms);
 	}
 	return result;
 };
@@ -404,34 +441,22 @@ export function packTar(
 						size = body.length;
 					}
 
-					const stat = {
+					if (stream.destroyed) return;
+					const header = {
+						name: target,
+						type: isDir ? DIRECTORY : FILE,
 						size: isDir ? 0 : size,
-						isFile: () => !isDir,
-						isDirectory: () => isDir,
-						isSymbolicLink: () => false,
 						mode: job.mode,
 						mtime: job.mtime ?? new Date(),
 						uid: job.uid ?? 0,
 						gid: job.gid ?? 0,
-					} as fs.Stats;
-
-					if (stream.destroyed) return;
-					if (filter && !filter(target, stat)) return;
-					if (stream.destroyed) return;
-
-					let header: TarHeader = {
-						name: target,
-						type: isDir ? DIRECTORY : FILE,
-						size: isDir ? 0 : size,
-						mode: stat.mode,
-						mtime: stat.mtime,
-						uid: stat.uid,
-						gid: stat.gid,
 						uname: job.uname,
 						gname: job.gname,
-					};
+					} satisfies TarHeader;
 
-					if (map) header = map(header);
+					if (filter && !filter(target, sourceStats(header))) return;
+					if (stream.destroyed) return;
+					const mapped = map ? map(header) : header;
 					if (stream.destroyed) return;
 
 					if (!isDir && job.type === "stream") {
@@ -443,7 +468,7 @@ export function packTar(
 						bodyStreams.add(body);
 					}
 
-					jobResult = { header, body: isDir ? undefined : body };
+					jobResult = { header: mapped, body: isDir ? undefined : body };
 
 					return;
 				}
