@@ -99,6 +99,22 @@ describe("unpack lifecycle", () => {
 	});
 });
 
+const interceptFileOpen = (
+	intercept: (handle: fsp.FileHandle, file: fs.PathLike) => void,
+) => {
+	const open = fsp.open;
+	fs.promises.open = async (...args) => {
+		const handle = await open(...args);
+		intercept(handle, args[0]);
+		return handle;
+	};
+	syncBuiltinESMExports();
+	return () => {
+		fs.promises.open = open;
+		syncBuiltinESMExports();
+	};
+};
+
 describe("pack lifecycle", () => {
 	it("closes open file handles before the output closes", async ({
 		tmpDir,
@@ -108,18 +124,14 @@ describe("pack lifecycle", () => {
 
 		const closeStarted = createDeferred();
 		const resumeClose = createDeferred();
-		const originalOpen = fsp.open;
-		fs.promises.open = (async (...args: Parameters<typeof originalOpen>) => {
-			const handle = await originalOpen(...args);
-			const originalClose = handle.close.bind(handle);
-			handle.close = (async () => {
+		const restore = interceptFileOpen((handle) => {
+			const close = handle.close.bind(handle);
+			handle.close = async () => {
 				closeStarted.resolve();
 				await resumeClose.promise;
-				return originalClose();
-			}) as typeof handle.close;
-			return handle;
-		}) as typeof originalOpen;
-		syncBuiltinESMExports();
+				return close();
+			};
+		});
 
 		const reason = new Error("cancelled");
 		const active = new Readable({
@@ -150,10 +162,160 @@ describe("pack lifecycle", () => {
 			expect(errors).toEqual([reason]);
 		} finally {
 			resumeClose.resolve();
-			fs.promises.open = originalOpen;
-			syncBuiltinESMExports();
+			restore();
 		}
 	});
+
+	it.for([
+		{ size: 1, failRead: true },
+		{ size: CHUNK_SIZE, failRead: true },
+		{ size: 1, failRead: false },
+	])(
+		"reports the first failure when closing a $size-byte file (read failure: $failRead)",
+		async ({ size, failRead }, { tmpDir }) => {
+			const file = path.join(tmpDir, "file");
+			await fsp.writeFile(file, Buffer.alloc(size));
+			const readError = new Error("read failed");
+			const closeError = new Error("close failed");
+			let closes = 0;
+			const restore = interceptFileOpen((handle) => {
+				const close = handle.close.bind(handle);
+				if (failRead)
+					handle.read = async () => {
+						throw readError;
+					};
+				handle.close = async () => {
+					closes++;
+					await close();
+					throw closeError;
+				};
+			});
+
+			try {
+				const output = packTar(tmpDir);
+				const errors = captureErrors(output);
+				output.resume();
+				await closed(output);
+				expect(closes).toBe(1);
+				expect(errors).toHaveLength(1);
+				expect(errors[0]).toBe(failRead ? readError : closeError);
+			} finally {
+				restore();
+			}
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"stops mapping when cancelled while closing a duplicate hardlink",
+		async ({ tmpDir }) => {
+			const first = path.join(tmpDir, "first");
+			const second = path.join(tmpDir, "second");
+			await fsp.writeFile(first, Buffer.alloc(CHUNK_SIZE));
+			await fsp.link(first, second);
+			const reason = new Error("cancelled");
+			const mapped: string[] = [];
+			let output: Readable;
+			const restore = interceptFileOpen((handle, file) => {
+				if (file === second) {
+					const close = handle.close.bind(handle);
+					handle.close = async () => {
+						await close();
+						output.destroy(reason);
+					};
+				}
+			});
+
+			try {
+				output = packTar(
+					[
+						{ type: "file", source: first, target: "first" },
+						{ type: "file", source: second, target: "second" },
+					],
+					{
+						map(header) {
+							mapped.push(header.name);
+							return header;
+						},
+					},
+				);
+				const errors = captureErrors(output);
+				output.resume();
+				await closed(output);
+				expect(errors).toEqual([reason]);
+				expect(mapped).toEqual(["first"]);
+			} finally {
+				restore();
+			}
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"does not refill the window while the writer is resolving a hardlink",
+		async ({ tmpDir }) => {
+			const first = path.join(tmpDir, "first");
+			const second = path.join(tmpDir, "second");
+			await fsp.writeFile(first, Buffer.alloc(CHUNK_SIZE));
+			await fsp.link(first, second);
+			const prepared = createDeferred();
+			const closing = createDeferred();
+			const queued = Readable.from(["x"]);
+			const reason = new Error("link mapping failed");
+			class DelayedContent extends Blob {
+				override async arrayBuffer() {
+					await closing.promise;
+					return new ArrayBuffer(1);
+				}
+			}
+			const restore = interceptFileOpen((handle, file) => {
+				const close = handle.close.bind(handle);
+				if (file === first) {
+					// Ensure the duplicate is ready when the writer advances.
+					handle.close = async () => {
+						await prepared.promise;
+						await close();
+					};
+				} else {
+					const stat = handle.stat.bind(handle);
+					handle.stat = (async (...args: Parameters<typeof stat>) => {
+						const result = await stat(...args);
+						prepared.resolve();
+						return result;
+					}) as typeof handle.stat;
+					handle.close = async () => {
+						// The third worker finishes while the duplicate is closing.
+						closing.resolve();
+						await close();
+					};
+				}
+			});
+
+			try {
+				const output = packTar(
+					[
+						{ type: "file", source: first, target: "first" },
+						{ type: "file", source: second, target: "second" },
+						{ type: "content", content: new DelayedContent(), target: "skip" },
+						streamSource(queued, "queued", 1),
+					],
+					{
+						concurrency: 3,
+						filter: (name) => name !== "skip",
+						map(header) {
+							if (header.type === "link") throw reason;
+							return header;
+						},
+					},
+				);
+				const errors = captureErrors(output);
+				output.resume();
+				await closed(output);
+				expect(errors).toEqual([reason]);
+				expect(queued.destroyed).toBe(false);
+			} finally {
+				restore();
+			}
+		},
+	);
 
 	it.each(["output cancellation", "prepared stream error"] as const)(
 		"bounds reads and stops owned streams after %s",
@@ -230,20 +392,71 @@ describe("pack lifecycle", () => {
 		},
 	);
 
-	it("leaves queued streams untouched when a concurrent job fails", async () => {
-		const queued = Readable.from(["c"]);
+	it.for([
+		{ size: 0, message: "Streams require a positive size." },
+		{ size: 1.5, message: "Invalid tar entry size." },
+	])(
+		"leaves queued streams untouched on $message",
+		async ({ size, message }) => {
+			const queued = Readable.from(["c"]);
+			const output = packTar(
+				[
+					streamSource(Readable.from(["a"]), "skip", 1),
+					streamSource(Readable.from(["b"]), "invalid", size),
+					streamSource(queued, "queued", 1),
+				],
+				{ concurrency: 2, filter: (name) => name !== "skip" },
+			);
+			const errors = captureErrors(output);
+			await closed(output);
+
+			expect(errors).toEqual([new Error(message)]);
+			expect(queued.destroyed).toBe(false);
+		},
+	);
+
+	it("validates a ready header before refilling a filtered filesystem job's slot", async ({
+		tmpDir,
+	}) => {
+		const queued = new ReadableStream<Uint8Array>();
 		const output = packTar(
 			[
-				streamSource(Readable.from(["a"]), "skip", 1),
-				streamSource(Readable.from(["b"]), "invalid", 0),
+				{ type: "directory", source: tmpDir, target: "skip" },
+				streamSource(Readable.from(["b"]), "invalid", 1.5),
 				streamSource(queued, "queued", 1),
 			],
-			{ concurrency: 2, filter: (name) => name !== "skip" },
+			{ concurrency: 2, filter: (name) => name !== tmpDir },
 		);
 		const errors = captureErrors(output);
 		await closed(output);
 
-		expect(errors).toEqual([new Error("Streams require a positive size.")]);
+		expect(errors).toEqual([new Error("Invalid tar entry size.")]);
+		expect(queued.locked).toBe(false);
+	});
+
+	it("does not acquire a queued stream when mapping normalized content fails", async () => {
+		const queued = Readable.from(["c"]);
+		const reason = new Error("map failed");
+		const output = packTar(
+			[
+				streamSource(Readable.from(["a"]), "skip", 1),
+				{ type: "content", target: "b", content: "b" },
+				streamSource(queued, "queued", 1),
+			],
+			{
+				concurrency: 2,
+				filter: (name) => name !== "skip",
+				map(header) {
+					if (header.name === "b") throw reason;
+					return header;
+				},
+			},
+		);
+		const errors = captureErrors(output);
+		await closed(output);
+
+		expect(errors).toHaveLength(1);
+		expect(errors[0]).toBe(reason);
 		expect(queued.destroyed).toBe(false);
 	});
 

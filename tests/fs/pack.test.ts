@@ -309,6 +309,28 @@ describe("pack", () => {
 		expect(content).toBe("pax path test");
 	});
 
+	it("does not emit later entries when an earlier job fails", async ({
+		tmpDir,
+	}) => {
+		const archive = packTar(
+			[
+				{
+					type: "file",
+					source: path.join(tmpDir, "missing"),
+					target: "missing",
+				},
+				{ type: "content", target: "later", content: "abc" },
+			],
+			{ concurrency: 2 },
+		);
+		let bytes = 0;
+		archive.on("data", (chunk) => {
+			bytes += chunk.length;
+		});
+		await expect(finished(archive)).rejects.toMatchObject({ code: "ENOENT" });
+		expect(bytes).toBe(0);
+	});
+
 	it("filters entries on pack", async ({ tmpDir }) => {
 		const sourceDir = await writeTree(path.join(tmpDir, "source"), {
 			".gitignore": "link\n",
