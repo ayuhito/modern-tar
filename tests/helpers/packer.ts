@@ -1,3 +1,4 @@
+import { checksum, writeChecksum } from "../../src/tar/checksum";
 import { BLOCK_SIZE } from "../../src/tar/constants";
 import { writeTarHeader } from "../../src/tar/header";
 import type { TarHeader } from "../../src/tar/types";
@@ -5,6 +6,10 @@ import type { TarPackController } from "../../src/web";
 
 export const createTarHeader = (header: TarHeader) =>
 	writeTarHeader(header, new Uint8Array(BLOCK_SIZE));
+
+// Test fixtures sometimes edit fields after encoding the header.
+export const updateChecksum = (block: Uint8Array) =>
+	writeChecksum(block, checksum(block));
 
 const CHUNK_SIZE = 1024 * 1024;
 const OUTPUT_BUFFER_CHUNKS = 8;
