@@ -108,6 +108,8 @@ export function packTar(
 		return promise;
 	};
 
+	// On failure, destroy owns every outstanding handle. Closing them here
+	// instead of in a read's finally keeps cleanup from masking the first error.
 	const stop = async (reason: Error) => {
 		for (const body of bodyStreams) destroyBody(body, reason);
 		const closing = Promise.allSettled(
@@ -188,7 +190,6 @@ export function packTar(
 
 		let jobIndex = 0;
 		let writeIndex = 0;
-		let activeWorkers = 0;
 
 		const writeStreamBody = async (body: Readable) => {
 			try {
@@ -225,82 +226,83 @@ export function packTar(
 		};
 
 		const writer = async () => {
-			// Results are published in finally, before a rejected job reaches onError.
-			while (
-				!stream.destroyed &&
-				(writeIndex < jobs.length || activeWorkers > 0)
-			) {
-				// Undefined means the job is pending; null means it was filtered out.
-				const result = results.get(writeIndex);
-				if (result === undefined) {
-					await new Promise<void>((resolve) => {
-						resumeWriter = resolve;
-					});
-					continue;
-				}
-
-				results.delete(writeIndex);
-
-				if (result === null) {
-					writeIndex++;
-					schedule();
-					continue;
-				}
-
-				// Workers prepare files concurrently, but hardlink targets must appear
-				// before their references. Resolve them here in archive order
-				if (result.hardlinkId) {
-					const originalName = result.header.name;
-					const hardlinkTarget = seenHardlinks.get(result.hardlinkId);
-					if (hardlinkTarget) {
-						// A later hardlink may already own a buffer or file handle because
-						// workers prepare bodies before the writer knows which entry is first
-						if (
-							result.body &&
-							!(result.body instanceof Uint8Array) &&
-							!(result.body instanceof Readable)
-						)
-							await closeHandle(result.body.handle);
-						result.body = undefined;
-						result.header.type = LINK;
-						result.header.linkname = hardlinkTarget.originalName;
-						result.header.size = 0;
-					}
-
-					// Map after choosing file or link so the callback sees the final type
-					if (map) result.header = map(result.header);
-					if (hardlinkTarget) {
-						// An unchanged link follows the target's mapped name, while a changed
-						// linkname is an explicit callback override
-						if (result.header.linkname === hardlinkTarget.originalName)
-							result.header.linkname = hardlinkTarget.mappedName;
-					} else {
-						seenHardlinks.set(result.hardlinkId, {
-							originalName,
-							mappedName: result.header.name,
+			try {
+				// Directory jobs enqueue children before publishing their own result.
+				while (!stream.destroyed && writeIndex < jobs.length) {
+					// Undefined means the job is pending; null means it was filtered out.
+					const result = results.get(writeIndex);
+					if (result === undefined) {
+						await new Promise<void>((resolve) => {
+							resumeWriter = resolve;
+							schedule();
 						});
+						continue;
 					}
-				}
 
-				packer.add(result.header);
-				if (drain) await drain;
-				if (stream.destroyed) return;
+					results.delete(writeIndex);
 
-				const { body } = result;
-
-				if (body instanceof Uint8Array) {
-					if (body.length) {
-						packer.write(
-							body,
-							jobs[writeIndex].type === "content" ? "copy" : "direct",
-						);
-						if (drain) await drain;
+					if (result === null) {
+						writeIndex++;
+						continue;
 					}
-				} else if (body instanceof Readable) {
-					await writeStreamBody(body);
-				} else if (body) {
-					const { handle, size } = body;
-					try {
+
+					// Workers prepare files concurrently, but hardlink targets must appear
+					// before their references. Resolve them here in archive order
+					if (result.hardlinkId) {
+						const originalName = result.header.name;
+						const hardlinkTarget = seenHardlinks.get(result.hardlinkId);
+						if (hardlinkTarget) {
+							// A later hardlink may already own a buffer or file handle because
+							// workers prepare bodies before the writer knows which entry is first
+							if (
+								result.body &&
+								!(result.body instanceof Uint8Array) &&
+								!(result.body instanceof Readable)
+							) {
+								await closeHandle(result.body.handle);
+								if (stream.destroyed) return;
+							}
+							result.body = undefined;
+							result.header.type = LINK;
+							result.header.linkname = hardlinkTarget.originalName;
+							result.header.size = 0;
+						}
+
+						// Map after choosing file or link so the callback sees the final type
+						if (map) result.header = map(result.header);
+						if (hardlinkTarget) {
+							// An unchanged link follows the target's mapped name, while a changed
+							// linkname is an explicit callback override
+							if (result.header.linkname === hardlinkTarget.originalName)
+								result.header.linkname = hardlinkTarget.mappedName;
+						} else {
+							seenHardlinks.set(result.hardlinkId, {
+								originalName,
+								mappedName: result.header.name,
+							});
+						}
+					}
+
+					// Validate a ready header before refilling slots freed by earlier jobs.
+					packer.add(result.header);
+					schedule();
+					if (drain) await drain;
+					if (stream.destroyed) return;
+
+					const { body } = result;
+
+					if (body instanceof Uint8Array) {
+						if (body.length) {
+							packer.write(
+								body,
+								jobs[writeIndex].type === "content" ? "copy" : "direct",
+							);
+							if (drain) await drain;
+						}
+					} else if (body instanceof Readable) {
+						await writeStreamBody(body);
+					} else if (body) {
+						const { handle, size } = body;
 						let remaining = size;
 						while (remaining > 0 && !stream.destroyed) {
 							const length = Math.min(remaining, MAX_READ_SIZE);
@@ -314,46 +316,37 @@ export function packTar(
 							if (drain) await drain;
 							if (bytesRead < length) break; // EOF
 						}
-					} finally {
 						await closeHandle(handle);
 					}
+					if (stream.destroyed) return;
+					packer.endEntry();
+					if (drain) await drain;
+					writeIndex++;
 				}
-				if (stream.destroyed) return;
-				packer.endEntry();
-				if (drain) await drain;
-				writeIndex++;
-				schedule();
+			} catch (error) {
+				// Stop scheduling before another worker can claim a queued stream.
+				onError(error as Error);
 			}
 		};
 
-		const onJobDone = () => {
-			activeWorkers--;
-			schedule();
-			if (activeWorkers === 0 && writeIndex === jobs.length) wakeWriter();
-		};
-
+		// Only the writer refills the window. It counts both running jobs and
+		// prepared results, so a worker finishing cannot claim another stream.
 		const schedule = () => {
-			// Bound both active workers and results waiting for an earlier entry.
 			while (
 				!stream.destroyed &&
-				activeWorkers < concurrency &&
 				jobIndex < jobs.length &&
 				jobIndex - writeIndex < concurrency
 			) {
 				const index = jobIndex++;
-				activeWorkers++;
-				// Let concurrent errors stop the stream before scheduling more jobs.
-				processJob(jobs[index], index).catch(onError).then(onJobDone);
+				processJob(jobs[index], index).catch(onError);
 			}
 		};
 
 		const processJob = async (job: TarSource, index: number) => {
 			let jobResult: JobResult | null = null;
 
-			// Normalize target path to use forward slashes.
-			const target = normalizeName(job.target);
-
 			try {
+				const target = normalizeName(job.target);
 				if (job.type === "content" || job.type === "stream") {
 					let body: FileBody | undefined;
 					let size: number;
@@ -517,7 +510,6 @@ export function packTar(
 					header.linkname = await fsp.readlink(job.source);
 				} else if (stat.isFile()) {
 					header.size = Number(stat.size);
-					let handleToClose: FileHandle | undefined;
 					// On Windows, libuv reports device 0 when the volume ID is unavailable,
 					// and ReFS reports inode -1 when its 128-bit ID cannot fit in 64 bits.
 					// Store the full file rather than link files with an ambiguous identity.
@@ -531,58 +523,44 @@ export function packTar(
 						hardlinkId = `${stat.dev}:${stat.ino}`;
 					}
 
+					let handle: FileHandle | undefined;
+					let after: fs.BigIntStats | undefined;
 					try {
-						let after: fs.BigIntStats | undefined;
-						try {
-							if (header.size === 0) {
-								// Header-only entries still need a second identity check, but do not
-								// need an open descriptor because no file body will be read.
-								after = await fsp.lstat(source, BIGINT_STAT);
-							} else {
-								// Reject final-component symlink swaps before opening a file body.
-								handleToClose = await fsp.open(
-									source,
-									fs.constants.O_NOFOLLOW ?? 0,
-								);
-								fileHandles.set(handleToClose, null);
-							}
-						} catch (error) {
-							const code = (error as { code?: string }).code;
-							if (code === "ELOOP" || code === "ENOENT") return;
-							throw error;
-						}
-						if (stream.destroyed) return;
-
-						if (after) {
-							if (
-								!after.isFile() ||
-								stat.dev !== after.dev ||
-								stat.ino !== after.ino
-							)
-								return;
+						if (header.size === 0) {
+							// Empty files need a second identity check, but no descriptor.
+							after = await fsp.lstat(source, BIGINT_STAT);
 						} else {
-							// biome-ignore lint/style/noNonNullAssertion: The open branch completed.
-							const { dev, ino } = await handleToClose!.stat(BIGINT_STAT);
-							if (stream.destroyed) return;
-							// Read only if the opened fd still points at the inode validated by
-							// lstat. This catches replacement between check and open.
-							if (stat.dev !== dev || stat.ino !== ino) return;
+							handle = await fsp.open(source, fs.constants.O_NOFOLLOW ?? 0);
+							fileHandles.set(handle, null);
 						}
+					} catch (error) {
+						const code = (error as NodeJS.ErrnoException).code;
+						if (code === "ELOOP" || code === "ENOENT") return;
+						throw error;
+					}
 
-						if (header.size > 0) {
-							// biome-ignore lint/style/noNonNullAssertion: A body requires an opened handle.
-							const handle = handleToClose!;
-							// If the file is small (< 32KB), read it into a buffer immediately.
-							if (header.size < 32 * 1024) {
-								body = await readChunk(handle, header.size);
-							} else {
-								// The writer owns and closes this descriptor once it streams.
-								body = { handle, size: header.size };
-								handleToClose = undefined;
-							}
+					// Revalidate the opened descriptor, not the path. An open can
+					// also finish after cancellation has closed the other handles.
+					if (handle && !stream.destroyed)
+						after = await handle.stat(BIGINT_STAT);
+					if (
+						stream.destroyed ||
+						!after?.isFile() ||
+						stat.dev !== after.dev ||
+						stat.ino !== after.ino
+					) {
+						if (handle) await closeHandle(handle);
+						return;
+					}
+
+					if (handle) {
+						if (header.size < 32 * 1024) {
+							body = await readChunk(handle, header.size);
+							await closeHandle(handle);
+						} else {
+							// The writer closes the handle after streaming the body.
+							body = { handle, size: header.size };
 						}
-					} finally {
-						if (handleToClose) await closeHandle(handleToClose);
 					}
 				} else {
 					return; // Skip unsupported file types (sockets, FIFOs, etc.)
@@ -593,6 +571,10 @@ export function packTar(
 				// whether each entry is the target or a link
 				if (!hardlinkId && map) header = map(header);
 				jobResult = { header, body, hardlinkId };
+			} catch (error) {
+				// Stop before finally can publish a failed job as filtered, or
+				// another worker can start the next queued stream.
+				onError(error as Error);
 			} finally {
 				if (stream.destroyed) {
 					if (jobResult?.body instanceof Readable)
@@ -600,14 +582,12 @@ export function packTar(
 					else if (jobResult?.body && !(jobResult.body instanceof Uint8Array))
 						await closeHandle(jobResult.body.handle);
 				} else {
-					// Store the result (or null if filtered out) and notify the writer.
 					results.set(index, jobResult);
 					if (index === writeIndex) wakeWriter();
 				}
 			}
 		};
 
-		schedule();
 		await writer();
 
 		// Finalize the packer to write end-of-archive blocks.
