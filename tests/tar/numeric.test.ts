@@ -3,7 +3,6 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { describe, expect } from "vitest";
 import { unpackTar as unpackTarFS } from "../../src/fs";
-import { writeChecksum } from "../../src/tar/checksum";
 import {
 	USTAR_MTIME_OFFSET,
 	USTAR_SIZE_OFFSET,
@@ -12,14 +11,14 @@ import {
 import { createUnpacker } from "../../src/tar/unpacker";
 import { createTarDecoder, packTar, unpackTar } from "../../src/web";
 import { streamFromChunks } from "../helpers/bytes";
-import { createTarHeader } from "../helpers/packer";
+import { createTarHeader, updateChecksum } from "../helpers/packer";
 import { it } from "../helpers/test";
 
 function malformedHeader(type: "file" | "pax-header", digit: string) {
 	const header = createTarHeader({ name: "invalid", size: 0, type });
 	const byte = digit.charCodeAt(0);
 	header.fill(byte, USTAR_SIZE_OFFSET, USTAR_SIZE_OFFSET + USTAR_SIZE_SIZE);
-	writeChecksum(header);
+	updateChecksum(header);
 	return header;
 }
 
@@ -42,7 +41,7 @@ describe("malformed numeric fields", () => {
 	it("rejects an unreadable timestamp even when the size is valid", async () => {
 		const header = createTarHeader({ name: "file", size: 0 });
 		header[USTAR_MTIME_OFFSET] = "9".charCodeAt(0);
-		writeChecksum(header);
+		updateChecksum(header);
 		await expect(unpackTar(header)).rejects.toThrow("Invalid tar number.");
 	});
 
