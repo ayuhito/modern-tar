@@ -1,12 +1,13 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
+import { finished, pipeline } from "node:stream/promises";
 
 import { describe, expect } from "vitest";
 import { packTar, unpackTar } from "../../src/fs";
 import { packTar as packTarWeb } from "../../src/web";
 import { it } from "../helpers/test";
+import { writeChunk } from "./security/helpers";
 
 const linkEntry = (
 	type: "link" | "symlink",
@@ -47,29 +48,72 @@ describe("links", () => {
 	);
 
 	it.skipIf(process.platform === "win32")(
-		"reports symlink validation errors in archive order",
+		"removes invalid symlinks across batches and reports the first error in archive order",
 		async ({ tmpDir }) => {
-			const destDir = path.join(tmpDir, "extracted");
-			const tarBuffer = await packTarWeb([
+			const archive = await packTarWeb([
 				linkEntry("symlink", "first", "first-hop/.."),
 				linkEntry("symlink", "second", "second-hop/.."),
+				linkEntry("symlink", "through-first", "first"),
 				linkEntry("symlink", "first-hop", "."),
 				linkEntry("symlink", "second-hop", "."),
 			]);
 
 			await expect(
 				pipeline(
-					Readable.from([tarBuffer]),
-					unpackTar(destDir, { concurrency: 2 }),
+					Readable.from([archive]),
+					unpackTar(tmpDir, { concurrency: 2 }),
 				),
 			).rejects.toThrow(
 				'Symlink "first-hop/.." points outside the extraction directory.',
 			);
 
-			await expect(fs.lstat(path.join(destDir, "first"))).rejects.toThrow();
-			expect(await fs.readlink(path.join(destDir, "second"))).toBe(
-				"second-hop/..",
+			expect((await fs.readdir(tmpDir)).sort()).toEqual([
+				"first-hop",
+				"second-hop",
+			]);
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"cleans up invalid symlinks without creating deferred hardlinks on cancellation",
+		async ({ tmpDir }) => {
+			await fs.writeFile(path.join(tmpDir, "target"), "ok");
+			const archive = await packTarWeb([
+				linkEntry("symlink", "loop", "loop"),
+				linkEntry("symlink", "safe", "target"),
+				linkEntry("symlink", "through-loop", "loop"),
+				linkEntry("link", "deferred", "target"),
+				{ header: { name: "stop", size: 0 } },
+			]);
+			const reason = new Error("cancelled");
+			const stream = unpackTar(tmpDir, {
+				concurrency: 2,
+				filter({ name }) {
+					if (name === "stop") stream.destroy(reason);
+					return true;
+				},
+			});
+
+			await expect(pipeline(Readable.from([archive]), stream)).rejects.toBe(
+				reason,
 			);
+			expect((await fs.readdir(tmpDir)).sort()).toEqual(["safe", "target"]);
+			expect(await fs.readFile(path.join(tmpDir, "safe"), "utf8")).toBe("ok");
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"reports invalid symlinks when destroyed without an error after a write",
+		async ({ tmpDir }) => {
+			const stream = unpackTar(tmpDir);
+			await writeChunk(
+				stream,
+				await packTarWeb([linkEntry("symlink", "loop", "loop")]),
+			);
+			const done = finished(stream);
+			stream.destroy();
+			await expect(done).rejects.toMatchObject({ code: "ELOOP" });
+			expect(await fs.readdir(tmpDir)).toEqual([]);
 		},
 	);
 

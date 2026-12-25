@@ -100,6 +100,42 @@ describe("path races and collisions", () => {
 			},
 		);
 
+		it.skipIf(process.platform === "win32").for(["symlink", "directory"])(
+			"keeps a replacement link when its parent is replaced with a %s",
+			async (replacement, { tmpDir }) => {
+				const dest = path.join(tmpDir, "extract");
+				const parent = path.join(dest, "dir");
+				const other = path.join(tmpDir, "other");
+				await fs.mkdir(other);
+				await fs.symlink("loop", path.join(other, "loop"));
+				const archive = await packTar([
+					{
+						header: {
+							name: "dir/loop",
+							type: "symlink",
+							linkname: "loop",
+							size: 0,
+						},
+					},
+				]);
+				const stream = unpackTar(dest);
+				await writeChunk(stream, archive);
+				await fs.rename(parent, path.join(dest, "moved"));
+				const done = finished(stream);
+				if (replacement === "symlink") {
+					await fs.symlink(other, parent);
+					stream.end();
+					await expect(done).rejects.toMatchObject({ code: "ELOOP" });
+				} else {
+					await fs.rename(other, parent);
+					const reason = new Error("cancelled");
+					stream.destroy(reason);
+					await expect(done).rejects.toBe(reason);
+				}
+				expect(await fs.readlink(path.join(parent, "loop"))).toBe("loop");
+			},
+		);
+
 		it.skipIf(process.platform === "win32")(
 			"prevents deferred hardlinks from following a replaced target parent",
 			async ({ tmpDir }) => {
@@ -390,7 +426,7 @@ describe("path races and collisions", () => {
 			tmpDir,
 		}) => {
 			const queue = createOperationQueue(1);
-			const cache = createPathCache(tmpDir, {}, queue, 1);
+			const cache = createPathCache(tmpDir, {}, queue, 1, () => false);
 			const header = (name: string): TarEntry["header"] => ({
 				name,
 				size: 0,

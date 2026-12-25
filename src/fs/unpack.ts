@@ -47,12 +47,19 @@ export function unpackTar(
 	const concurrency = options.concurrency || cpus().length || 8;
 	const opQueue = createOperationQueue(concurrency);
 	let cancelError: Error | undefined;
+
+	// A clean destroy can happen while the destination is being initialized.
+	const isCancelled = (): boolean => writable.destroyed;
 	const pathCache = createPathCache(
 		directoryPath,
 		options,
 		opQueue,
 		concurrency,
+		isCancelled,
 	);
+
+	// Destruction must wait for any link verification already in progress.
+	let linkWork: Promise<void> | undefined;
 
 	// Track current file stream across write() calls for handling backpressure
 	let currentFileStream: FileSink | null = null;
@@ -113,14 +120,18 @@ export function unpackTar(
 					const header = unpacker.readHeader();
 					if (!header) return;
 
-					const transformedHeader = transformHeader(header, options);
+					const transformedHeader = transformHeader(
+						header,
+						options,
+						isCancelled,
+					);
+					if (cancelError) return;
 					if (!transformedHeader) continue;
 
-					// Prepare filesystem path before writing body.
 					const outPath = await opQueue.add(() =>
 						pathCache.preparePath(transformedHeader),
 					);
-					if (cancelError) throw cancelError;
+					if (cancelError) return;
 
 					// Only file entries return a path for streaming.
 					if (outPath) {
@@ -167,29 +178,36 @@ export function unpackTar(
 				await opQueue.onIdle();
 				if (cancelError) throw cancelError;
 				// Validate symlink targets after all archive-created symlinks exist.
-				await pathCache.checkSymlinks();
-				// Now that all files are written, create the hardlinks.
-				await pathCache.applyLinks();
-				cb();
+				linkWork = pathCache.checkSymlinks();
+				await linkWork;
+				if (!cancelError) {
+					linkWork = pathCache.applyLinks();
+					await linkWork;
+				}
+				cb(cancelError);
 			} catch (err) {
-				cb(err as Error);
+				cb(cancelError ?? (err as Error));
 			}
 		},
 
 		destroy(error, callback) {
+			if (writable.writableFinished) return callback(error);
 			const hasWork =
 				fileStreams.size > 0 ||
 				writable.writableLength > 0 ||
-				(writable.writableEnded && !writable.writableFinished);
-			if (!error && !hasWork) {
-				callback(null);
-				return;
+				writable.writableEnded;
+			if (error || hasWork) {
+				cancelError = error ?? (AbortSignal.abort().reason as Error);
+				for (const stream of fileStreams) stream.destroy(cancelError);
+				fileStreams.clear();
+				currentFileStream = null;
 			}
-			cancelError = error ?? (AbortSignal.abort().reason as Error);
-			for (const stream of fileStreams) stream.destroy(cancelError);
-			fileStreams.clear();
-			currentFileStream = null;
-			callback(cancelError);
+
+			// Wait for mandatory cleanup, but don't mask the original error.
+			void (linkWork ?? pathCache.checkSymlinks()).then(
+				() => callback(cancelError),
+				(err) => callback(cancelError ?? err),
+			);
 		},
 	});
 
