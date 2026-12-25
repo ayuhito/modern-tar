@@ -19,6 +19,7 @@ export interface PackOptionsFS {
 	baseDir?: string;
 	/**
 	 * Maximum number of concurrent filesystem operations during packing.
+	 * Use a positive integer, 0 for the default, or Infinity for no limit.
 	 * @default os.cpus().length || 8
 	 */
 	concurrency?: number;
@@ -45,6 +46,7 @@ export interface UnpackOptionsFS extends UnpackOptions {
 	maxDepth?: number;
 	/**
 	 * Maximum number of concurrent filesystem operations during extraction.
+	 * Use a positive integer, 0 for the default, or Infinity for no limit.
 	 * @default os.cpus().length || 8
 	 */
 	concurrency?: number;

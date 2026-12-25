@@ -32,6 +32,28 @@ describe("filesystem concurrency", () => {
 		expect(events).toEqual(["second", "third", "idle"]);
 	});
 
+	it.for([-1, 1.5, Number.NaN])(
+		"rejects invalid concurrency %s before starting work",
+		(concurrency, { tmpDir }) => {
+			expect(() => packTar([], { concurrency })).toThrow(TypeError);
+			expect(() => unpackTar(tmpDir, { concurrency })).toThrow(TypeError);
+		},
+	);
+
+	it.for([0, Infinity])(
+		"packs and extracts with concurrency %s",
+		async (concurrency, { tmpDir }) => {
+			const source = [
+				{ type: "content" as const, target: "file", content: "data" },
+			];
+			await pipeline(
+				packTar(source, { concurrency }),
+				unpackTar(tmpDir, { concurrency }),
+			);
+			expect(await readFile(path.join(tmpDir, "file"), "utf8")).toBe("data");
+		},
+	);
+
 	it("extracts the same archive concurrently", async ({ tmpDir }) => {
 		const source = await writeTree(path.join(tmpDir, "source"), {
 			"nested/file.txt": "content",
