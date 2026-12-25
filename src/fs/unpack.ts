@@ -90,6 +90,8 @@ export function unpackTar(
 			let pendingFileOpens: Promise<Error | void>[] | undefined;
 			let writeError: Error | undefined;
 			try {
+				if (!currentFileStream && unpacker.discardBody(chunk.length)) return;
+
 				// Partial headers and queued disk writes can outlive the write callback.
 				unpacker.write(new Uint8Array(chunk));
 

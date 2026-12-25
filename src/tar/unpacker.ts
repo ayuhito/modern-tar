@@ -35,6 +35,15 @@ export const createUnpacker = (options: DecoderOptions = {}) => {
 		isBodyComplete: (): boolean =>
 			!currentEntry || currentEntry.remaining === 0,
 
+		/** Skip an incoming chunk only if it contains nothing but current body bytes. */
+		discardBody(length: number): boolean {
+			if (!currentEntry || available() || length > currentEntry.remaining)
+				return false;
+
+			currentEntry.remaining -= length;
+			return true;
+		},
+
 		/** Whether the buffered bytes are sufficient to finish the current entry. */
 		canFinish: (): boolean =>
 			!currentEntry ||

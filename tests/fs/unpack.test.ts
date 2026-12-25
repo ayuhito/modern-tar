@@ -1,5 +1,5 @@
 import * as path from "node:path";
-import { Readable } from "node:stream";
+import { Readable, type Writable } from "node:stream";
 import { finished, pipeline } from "node:stream/promises";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, describe, expect, vi } from "vitest";
@@ -97,6 +97,20 @@ import { packTar as packTarWeb } from "../../src/web";
 import { chunkBytes } from "../helpers/bytes";
 import { createDeferred } from "../helpers/deferred";
 import { writeTree } from "../helpers/tree";
+
+const writeAndReuseChunks = async (
+	stream: Writable,
+	archive: Uint8Array,
+	size: number,
+) => {
+	for (const chunk of chunkBytes(archive, size)) {
+		const written = createDeferred();
+		stream.write(chunk, () => written.resolve());
+		await written.promise;
+		if (stream.destroyed) return;
+		chunk.fill(0);
+	}
+};
 
 describe("extract", () => {
 	afterEach(async () => {
@@ -300,16 +314,7 @@ describe("extract", () => {
 
 		// Split both the header and the body, then reuse each chunk before disk I/O.
 		const done = finished(stream);
-
-		for (const chunk of chunkBytes(archive, 257)) {
-			const written = createDeferred();
-			stream.write(chunk, () => written.resolve());
-			await written.promise;
-			if (stream.destroyed) break;
-
-			chunk.fill(0);
-		}
-
+		await writeAndReuseChunks(stream, archive, 257);
 		writes.resolve();
 		stream.end();
 		await done;
@@ -318,6 +323,35 @@ describe("extract", () => {
 			"abc",
 		);
 	});
+
+	it.for([
+		// End exactly at the body boundary, or span padding and the next header.
+		[1024, 512],
+		[1025, 700],
+	])(
+		"keeps the next header after reusing a filtered %i-byte body in %i-byte chunks",
+		async ([size, chunkSize], { tmpDir }) => {
+			const archive = await packTarWeb([
+				{ header: { name: "skip", size }, body: new Uint8Array(size) },
+				{ header: { name: "keep", size: 3 }, body: "abc" },
+			]);
+			const stream = unpackTar(tmpDir, {
+				strict: true,
+				filter(header) {
+					if (header.name === "keep") return true;
+					// The parser must use the original size, not this callback's value.
+					header.size = 4096;
+					return false;
+				},
+			});
+
+			const done = finished(stream);
+			await writeAndReuseChunks(stream, archive, chunkSize);
+			stream.end();
+			await done;
+			expect(await fs.readFile(path.join(tmpDir, "keep"), "utf8")).toBe("abc");
+		},
+	);
 
 	it("flushes a partial file when non-strict input ends mid-entry", async ({
 		tmpDir,
