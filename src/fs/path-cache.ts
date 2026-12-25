@@ -110,10 +110,7 @@ export const createPathCache = (
 
 	// Ensures a directory exists.
 	// Serializes operations within the same directory tree to prevent conflicts.
-	const prepareDirectory = async (
-		dirPath: string,
-		mode?: number,
-	): Promise<void> => {
+	const prepareDirectory = (dirPath: string, mode?: number): Promise<void> => {
 		// Return existing promise if directory creation is already in progress.
 		let promise = dirPromises.get(dirPath);
 		if (promise) return promise;
