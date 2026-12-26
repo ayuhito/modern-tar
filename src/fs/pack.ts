@@ -29,6 +29,44 @@ const MAX_READ_SIZE = 8 * 1024 * 1024;
 const BIGINT_STAT = { bigint: true } as const;
 const WITH_FILE_TYPES = { withFileTypes: true } as const;
 
+const STAT_FIELDS = [
+	"dev",
+	"mode",
+	"nlink",
+	"uid",
+	"gid",
+	"rdev",
+	"blksize",
+	"ino",
+	"size",
+	"blocks",
+] as const;
+
+// Filters get numeric Stats without another lookup. Keep exact device and
+// inode values private for identity checks and hardlink matching.
+const filterStats = (stat: fs.BigIntStats): fs.Stats => {
+	const result: fs.Stats = Object.create(fs.Stats.prototype);
+	for (const field of STAT_FIELDS) result[field] = Number(stat[field]);
+
+	// BigInt milliseconds are truncated. Match numeric lstat() precision.
+	for (const field of ["atime", "mtime", "ctime", "birthtime"] as const) {
+		const ns = stat[`${field}Ns`];
+		let seconds = ns / 1_000_000_000n;
+		let nanos = ns % 1_000_000_000n;
+		// Filesystem timestamps store a nonnegative fraction, even before 1970.
+		if (nanos < 0n) {
+			seconds--;
+			nanos += 1_000_000_000n;
+		}
+		const ms = Number(seconds) * 1000 + Number(nanos) / 1_000_000;
+		result[`${field}Ms`] = ms;
+		// Node 18 and 20 store dates directly instead of using getters.
+		if (!(field in fs.Stats.prototype))
+			result[field] = new Date(Math.round(ms));
+	}
+	return result;
+};
+
 /**
  * @deprecated Use `packTar` instead. This function is now an alias for `packTar`.
  */
@@ -445,7 +483,7 @@ export function packTar(
 				}
 
 				if (stream.destroyed) return;
-				if (filter && !filter(job.source, stat as unknown as fs.Stats)) return;
+				if (filter && !filter(job.source, filterStats(stat))) return;
 				if (stream.destroyed) return;
 
 				// Cast bigint fields to number where safe.
