@@ -5,14 +5,13 @@ import { packTar, unpackTar } from "../../src/web";
 
 describe("tar zero blocks", () => {
 	it("accepts unaligned zero blocks", () => {
-		const unpacker = createUnpacker();
+		const unpacker = createUnpacker({ strict: true });
 		const buffer = new ArrayBuffer(BLOCK_SIZE * 3 + 1);
-		const unaligned = new Uint8Array(buffer, 1, BLOCK_SIZE * 3);
+		unpacker.write(new Uint8Array(buffer, 1, BLOCK_SIZE * 3));
+		unpacker.end();
 
-		expect(() => {
-			unpacker.write(unaligned);
-			unpacker.end();
-		}).not.toThrow();
+		expect(unpacker.readHeader()).toBeUndefined();
+		unpacker.finish();
 	});
 
 	it.each([false, true])(

@@ -17,7 +17,6 @@ export const createUnpacker = (options: DecoderOptions = {}) => {
 	const { available, peek, push, discard, pull } = createChunkQueue();
 
 	let ended = false;
-	let done = false;
 	let eof = false;
 
 	let currentEntry: {
@@ -75,44 +74,19 @@ export const createUnpacker = (options: DecoderOptions = {}) => {
 		readHeader(): TarHeader | null | undefined {
 			if (currentEntry)
 				throw new Error("Cannot read header while an entry is active");
-			if (done) return undefined;
+			if (eof) return undefined;
 
-			while (!done) {
-				// Check if we have enough data for at least one header.
-				if (available() < BLOCK_SIZE) {
-					// If the stream has ended, any remaining data indicates a truncated archive.
-					if (ended) {
-						if (available() > 0 && strict)
-							throw new Error("Tar archive is truncated.");
-
-						done = true;
-						return undefined;
-					}
-
-					return null;
-				}
-
-				// Peek at the next block since we know it is not null from above.
-				const headerBlock = peek(BLOCK_SIZE) as Uint8Array;
+			while (true) {
+				const headerBlock = peek(BLOCK_SIZE);
+				if (!headerBlock) break;
 
 				if (isZeroBlock(headerBlock)) {
-					// We need to check for a second zero block to confirm a valid EOF.
-					if (available() < BLOCK_SIZE * 2) {
-						// Not enough data to check for the second block.
-						if (ended) {
-							if (strict) throw new Error("Tar archive is truncated.");
-							done = true;
-							return undefined;
-						}
+					// A valid EOF requires two consecutive zero blocks.
+					const eofBlock = peek(BLOCK_SIZE * 2);
+					if (!eofBlock) break;
 
-						return null; // Wait for more data.
-					}
-
-					// Check if the second block is also zeroed.
-					const eofBlock = peek(BLOCK_SIZE * 2) as Uint8Array;
 					if (isZeroBlock(eofBlock.subarray(BLOCK_SIZE))) {
-						discard(BLOCK_SIZE * 2); // Valid EOF.
-						done = true;
+						discard(BLOCK_SIZE * 2);
 						eof = true;
 						// Discard bytes already buffered after EOF without copying them.
 						if (strict) pull(available(), checkPadding);
@@ -138,11 +112,7 @@ export const createUnpacker = (options: DecoderOptions = {}) => {
 					const paddedSize =
 						internalHeader.size + (-internalHeader.size & BLOCK_SIZE_MASK);
 
-					// Check if we have enough data for the meta entry's body using total size.
-					if (available() < BLOCK_SIZE + paddedSize) {
-						if (ended && strict) throw new Error("Tar archive is truncated.");
-						return null;
-					}
+					if (available() < BLOCK_SIZE + paddedSize) break;
 
 					// Consume the meta header and its body, then apply the metadata.
 					discard(BLOCK_SIZE);
@@ -203,6 +173,12 @@ export const createUnpacker = (options: DecoderOptions = {}) => {
 
 				return header;
 			}
+
+			// A partial header, metadata body or EOF marker needs more input.
+			if (!ended) return null;
+			if (strict && available() > 0)
+				throw new Error("Tar archive is truncated.");
+			return undefined;
 		},
 
 		/** Streams the body of the current entry to a callback. */
