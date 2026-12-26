@@ -1,7 +1,6 @@
 import * as fs from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import * as fsp from "node:fs/promises";
-import { cpus } from "node:os";
 import * as path from "node:path";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
@@ -16,6 +15,7 @@ import {
 } from "../tar/constants";
 import { createStreamPacker } from "../tar/packer";
 import type { TarHeader } from "../tar/types";
+import { getConcurrency } from "./concurrency";
 import { normalizeName } from "./path";
 import type { PackOptionsFS, TarSource } from "./types";
 
@@ -149,6 +149,7 @@ export function packTar(
 	sources: readonly TarSource[] | string,
 	options: PackOptionsFS = {},
 ): Readable {
+	const concurrency = getConcurrency(options.concurrency);
 	const results = new Map<number, JobResult | null>();
 	// A null value is open; a Promise is already closing the handle.
 	const fileHandles = new Map<FileHandle, Promise<void> | null>();
@@ -224,13 +225,7 @@ export function packTar(
 	(async () => {
 		// After every await or user callback, stop before acquiring resources,
 		// invoking another callback, or publishing a result.
-		const {
-			dereference = false,
-			filter,
-			map,
-			baseDir,
-			concurrency = cpus().length || 8,
-		} = options;
+		const { dereference = false, filter, map, baseDir } = options;
 
 		// Determine input type and resolve directory path if needed
 		let directoryPath: string | undefined;

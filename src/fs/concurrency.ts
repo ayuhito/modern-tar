@@ -1,3 +1,12 @@
+import { cpus } from "node:os";
+
+export const getConcurrency = (value?: number): number => {
+	if (value === undefined || value === 0) return cpus().length || 8;
+	if (value === Infinity || (Number.isInteger(value) && value > 0))
+		return value;
+	throw new TypeError("Concurrency must be a positive integer or Infinity.");
+};
+
 /** Limit concurrent filesystem operations in submission order. */
 export const createOperationQueue = (concurrency: number) => {
 	const ready = Promise.resolve();
