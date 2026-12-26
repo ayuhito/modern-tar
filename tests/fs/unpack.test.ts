@@ -93,6 +93,8 @@ vi.mock("node:fs/promises", async () => {
 
 import * as fs from "node:fs/promises";
 import { packTar, unpackTar } from "../../src/fs";
+import { createOperationQueue } from "../../src/fs/concurrency";
+import { createPathCache } from "../../src/fs/path-cache";
 import { packTar as packTarWeb } from "../../src/web";
 import { chunkBytes } from "../helpers/bytes";
 import { createDeferred } from "../helpers/deferred";
@@ -110,6 +112,20 @@ const writeAndReuseChunks = async (
 		if (stream.destroyed) return;
 		chunk.fill(0);
 	}
+};
+
+// Destroy may close the stream before the in-flight write settles.
+const writeUntilCancelled = async (
+	stream: Writable,
+	archive: Uint8Array,
+	reason: Error,
+) => {
+	const done = finished(stream);
+	const written = new Promise<void>((resolve) =>
+		stream.write(archive, () => resolve()),
+	);
+	await expect(done).rejects.toBe(reason);
+	await written;
 };
 
 describe("extract", () => {
@@ -408,6 +424,170 @@ describe("extract", () => {
 		const files = await fs.readdir(path.join(destDir, "prefixed"));
 		expect(files).toEqual(["hello.txt"]);
 	});
+
+	it.for([false, true])(
+		"stops extraction when a filter cancels and returns %s",
+		async (keep, { tmpDir }) => {
+			const archive = await packTarWeb([
+				{ header: { name: "a", size: 0 } },
+				{ header: { name: "later/", size: 0, type: "directory" } },
+			]);
+			const reason = new Error("cancelled");
+			const seen: string[] = [];
+			const stream = unpackTar(tmpDir, {
+				filter(header) {
+					seen.push(header.name);
+					if (header.name !== "a") return true;
+					stream.destroy(reason);
+					return keep;
+				},
+				map(header) {
+					seen.push("map");
+					return header;
+				},
+			});
+
+			const done = finished(stream);
+			stream.end(archive);
+			await expect(done).rejects.toBe(reason);
+			expect(seen).toEqual(["a"]);
+			expect(await fs.readdir(tmpDir)).toEqual([]);
+		},
+	);
+
+	it.for(["during", "after"])(
+		"cancels %s mapping before preparing a directory",
+		async (when, { tmpDir }) => {
+			const archive = await packTarWeb([
+				{ header: { name: "later/", size: 0, type: "directory" } },
+			]);
+			const reason = new Error("cancelled");
+			const stream = unpackTar(tmpDir, {
+				map(header) {
+					if (when === "during") stream.destroy(reason);
+					else queueMicrotask(() => stream.destroy(reason));
+					return header;
+				},
+			});
+
+			await writeUntilCancelled(stream, archive, reason);
+			expect(await fs.readdir(tmpDir)).toEqual([]);
+		},
+	);
+
+	it("does not retry destination creation after a clean destroy", async ({
+		tmpDir,
+	}) => {
+		const mkdir = vi.mocked(fs.mkdir);
+		mkdir
+			.mockClear()
+			.mockRejectedValueOnce(
+				Object.assign(new Error("missing"), { code: "ENOENT" }),
+			);
+		unpackTar(tmpDir).destroy();
+		await nextTurn();
+		expect(mkdir).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not create child directories after cancellation during mkdir", async ({
+		tmpDir,
+	}) => {
+		const archive = await packTarWeb([
+			{ header: { name: "parent/child/", size: 0, type: "directory" } },
+		]);
+		const reason = new Error("cancelled");
+		const stream = unpackTar(tmpDir);
+		vi.mocked(fs.mkdir).mockImplementationOnce(async (dir) => {
+			await originalFs.mkdir(dir);
+			stream.destroy(reason);
+		});
+
+		const lstat = vi.spyOn(fs, "lstat");
+		const lutimes = vi.spyOn(fs, "lutimes");
+		try {
+			await writeUntilCancelled(stream, archive, reason);
+			expect(lstat).not.toHaveBeenCalledWith(
+				path.join(tmpDir, "parent", "child"),
+			);
+			expect(lutimes).not.toHaveBeenCalled();
+			expect(await fs.readdir(path.join(tmpDir, "parent"))).toEqual([]);
+		} finally {
+			lstat.mockRestore();
+			lutimes.mockRestore();
+		}
+	});
+
+	it.for(["before", "after"])(
+		"stops symlink replacement when cancelled %s removing the old file",
+		async (when, { tmpDir }) => {
+			const file = path.join(tmpDir, "link.txt");
+			await fs.writeFile(file, "original");
+			const archive = await packTarWeb([
+				{
+					header: {
+						name: "link.txt",
+						size: 0,
+						type: "symlink",
+						linkname: "target",
+					},
+				},
+			]);
+			const reason = new Error("cancelled");
+			const stream = unpackTar(tmpDir);
+			const link = vi.spyOn(fs, "symlink").mockImplementationOnce(async () => {
+				if (when === "before") stream.destroy(reason);
+				throw Object.assign(new Error("exists"), { code: "EEXIST" });
+			});
+			afterSymlinkRm = async () => {
+				stream.destroy(reason);
+			};
+
+			try {
+				await writeUntilCancelled(stream, archive, reason);
+				expect(link).toHaveBeenCalledTimes(1);
+				if (when === "before")
+					expect(await fs.readFile(file, "utf8")).toBe("original");
+				else expect(await fs.readdir(tmpDir)).toEqual([]);
+			} finally {
+				link.mockRestore();
+			}
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"removes an invalid symlink even when cancelled during final validation",
+		async ({ tmpDir }) => {
+			const archive = await packTarWeb([
+				{
+					header: {
+						name: "link.txt",
+						size: 0,
+						type: "symlink",
+						linkname: "link.txt",
+					},
+				},
+			]);
+			const reason = new Error("cancelled");
+			const stream = unpackTar(tmpDir);
+			const removed = createDeferred();
+			afterSymlinkRm = async () => removed.resolve();
+			const realpath = vi
+				.spyOn(fs, "realpath")
+				.mockImplementation(async (file) => {
+					if (file === path.join(tmpDir, "link.txt")) stream.destroy(reason);
+					return originalFs.realpath(file);
+				});
+			try {
+				const done = finished(stream);
+				stream.end(archive);
+				await expect(done).rejects.toBe(reason);
+				await removed.promise;
+				expect(await fs.readdir(tmpDir)).toEqual([]);
+			} finally {
+				realpath.mockRestore();
+			}
+		},
+	);
 
 	it("filters entries on extract", async ({ tmpDir }) => {
 		const sourceDir = await writeTree(path.join(tmpDir, "source"), {
@@ -825,6 +1005,36 @@ describe("extract", () => {
 			'Hardlink "/absolute/target" points outside the extraction directory.',
 		);
 	});
+
+	it.skipIf(process.platform === "win32")(
+		"does not start the next deferred hardlink after cancellation",
+		async ({ tmpDir }) => {
+			await fs.writeFile(path.join(tmpDir, "target"), "data");
+			let cancelled = false;
+			const cache = createPathCache(
+				tmpDir,
+				{},
+				createOperationQueue(1),
+				1,
+				() => cancelled,
+			);
+			for (const name of ["first", "second"]) {
+				await cache.preparePath({
+					name,
+					type: "link",
+					size: 0,
+					linkname: "target",
+				});
+			}
+
+			beforeLink = async () => {
+				cancelled = true;
+			};
+			await cache.applyLinks();
+
+			expect((await fs.readdir(tmpDir)).sort()).toEqual(["first", "target"]);
+		},
+	);
 
 	it.skipIf(process.platform === "win32")(
 		"retries when an existing hardlink output disappears",

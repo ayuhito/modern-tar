@@ -30,6 +30,7 @@ export const createPathCache = (
 	options: UnpackOptionsFS,
 	opQueue: ReturnType<typeof createOperationQueue>,
 	concurrency: number,
+	isCancelled: () => boolean,
 ) => {
 	const { maxDepth = 1024, dmode } = options;
 	// Serializes directory creation operations within the same directory tree.
@@ -52,10 +53,11 @@ export const createPathCache = (
 			if ((err as NodeJS.ErrnoException).code === ENOENT) {
 				// Handle race condition where parent directory was removed between resolve and mkdir.
 				const parentDir = path.dirname(symbolic);
-				if (parentDir === symbolic) throw err;
+				if (parentDir === symbolic || isCancelled()) throw err;
 
 				// Ensure parent exists, then retry creating target directory.
 				await fs.mkdir(parentDir, { recursive: true });
+				if (isCancelled()) throw err;
 				await fs.mkdir(symbolic, { recursive: true });
 			} else {
 				throw err;
@@ -124,6 +126,7 @@ export const createPathCache = (
 
 			// Recursively ensure parent directory exists first.
 			await prepareDirectory(path.dirname(dirPath));
+			if (isCancelled()) return;
 
 			try {
 				const stat = await fs.lstat(dirPath);
@@ -156,7 +159,8 @@ export const createPathCache = (
 				throw new Error(`"${dirPath}" is not a valid directory component.`);
 			} catch (err: unknown) {
 				if ((err as NodeJS.ErrnoException).code === ENOENT) {
-					// Path does not exist.
+					// Cancellation can arrive while checking a missing ancestor.
+					if (isCancelled()) return;
 					await fs.mkdir(dirPath, { mode: mode ?? options.dmode });
 					return;
 				}
@@ -185,6 +189,8 @@ export const createPathCache = (
 		 * @returns The output path if the entry is a file that needs to be streamed.
 		 */
 		async preparePath(header: TarHeader): Promise<string | undefined> {
+			// A queued entry may have been cancelled while waiting for a slot.
+			if (isCancelled()) return;
 			const { name, linkname, type, mode, mtime } = header;
 
 			const normalizedName = normalizeHeaderName(name);
@@ -226,7 +232,7 @@ export const createPathCache = (
 					await prepareDirectory(outPath, dmode ?? safeMode);
 
 					// Set directory modification time.
-					if (mtime)
+					if (mtime && !isCancelled())
 						await fs.lutimes(outPath, mtime, mtime).catch(() => {
 							// Skip errors.
 						});
@@ -277,13 +283,16 @@ export const createPathCache = (
 					);
 					const realOutPath = path.join(realParentDir, path.basename(outPath));
 
+					if (isCancelled()) return;
 					try {
 						await fs.symlink(linkname, realOutPath);
 					} catch (err) {
 						if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+						if (isCancelled()) return;
 						await fs.rm(realOutPath, { force: true });
 						if ((await fs.realpath(parentDir)) !== realParentDir)
 							throw new Error("Symlink parent changed.");
+						if (isCancelled()) return;
 						await fs.symlink(linkname, realOutPath);
 					}
 					(symlinks ??= []).push([normalizedName, linkname]);
@@ -292,7 +301,7 @@ export const createPathCache = (
 					realDirCache.clear();
 
 					// Set symlink modification time.
-					if (mtime)
+					if (mtime && !isCancelled())
 						await fs.lutimes(outPath, mtime, mtime).catch(() => {
 							// Skip errors.
 						});
@@ -430,6 +439,7 @@ export const createPathCache = (
 				);
 				for (const [i, error] of errors.entries()) {
 					if (error === undefined) continue;
+					// Cancellation must not leave a link that failed validation.
 					await fs.rm(path.join(dest, batch[i][0]), { force: true });
 					throw error;
 				}
@@ -443,6 +453,7 @@ export const createPathCache = (
 		async applyLinks() {
 			const destRoot = (await destDirPromise).real;
 			for (const { linkTarget, outPath } of deferredLinks) {
+				if (isCancelled()) return;
 				try {
 					const realTargetDir = await fs.realpath(path.dirname(linkTarget));
 					validateBounds(
@@ -473,6 +484,7 @@ export const createPathCache = (
 						`Hardlink "${outPath}" points outside the extraction directory.`,
 					);
 					const realOutPath = path.join(realOutDir, path.basename(outPath));
+					if (isCancelled()) return;
 
 					try {
 						await fs.link(realTarget, realOutPath);
@@ -487,14 +499,17 @@ export const createPathCache = (
 								outStat.ino === targetStat.ino
 							)
 								continue;
+							if (isCancelled()) return;
 							await fs.rm(realOutPath, { force: true });
 						} catch (err: unknown) {
 							if ((err as NodeJS.ErrnoException).code !== ENOENT) throw err;
 						}
 
+						if (isCancelled()) return;
 						await fs.link(realTarget, realOutPath);
 					}
 
+					// Always verify a link we created, even if cancelled during link().
 					const linkStat = await fs.lstat(realOutPath);
 					if (
 						linkStat.dev !== targetStat.dev ||

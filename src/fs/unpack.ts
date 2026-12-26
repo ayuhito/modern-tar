@@ -47,11 +47,15 @@ export function unpackTar(
 	const concurrency = options.concurrency || cpus().length || 8;
 	const opQueue = createOperationQueue(concurrency);
 	let cancelError: Error | undefined;
+
+	// A clean destroy can happen while the destination is being initialized.
+	const isCancelled = (): boolean => writable.destroyed;
 	const pathCache = createPathCache(
 		directoryPath,
 		options,
 		opQueue,
 		concurrency,
+		isCancelled,
 	);
 
 	// Track current file stream across write() calls for handling backpressure
@@ -113,14 +117,18 @@ export function unpackTar(
 					const header = unpacker.readHeader();
 					if (!header) return;
 
-					const transformedHeader = transformHeader(header, options);
+					const transformedHeader = transformHeader(
+						header,
+						options,
+						isCancelled,
+					);
+					if (cancelError) return;
 					if (!transformedHeader) continue;
 
-					// Prepare filesystem path before writing body.
 					const outPath = await opQueue.add(() =>
 						pathCache.preparePath(transformedHeader),
 					);
-					if (cancelError) throw cancelError;
+					if (cancelError) return;
 
 					// Only file entries return a path for streaming.
 					if (outPath) {
@@ -170,7 +178,7 @@ export function unpackTar(
 				await pathCache.checkSymlinks();
 				// Now that all files are written, create the hardlinks.
 				await pathCache.applyLinks();
-				cb();
+				cb(cancelError);
 			} catch (err) {
 				cb(err as Error);
 			}
