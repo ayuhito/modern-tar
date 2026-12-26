@@ -4,6 +4,7 @@
 	"description": "Zero dependency streaming tar parser and writer for JavaScript.",
 	"author": "Ayuhito <hello@ayuhito.com>",
 	"license": "MIT",
+	"funding": "https://github.com/sponsors/ayuhito",
 	"type": "module",
 	"sideEffects": false,
 	"packageManager": "pnpm@12.21.0",
