@@ -1,7 +1,7 @@
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 import { describe, expect, it } from "vitest";
-import { validateChecksum, writeChecksum } from "../../src/tar/checksum";
+import { validateChecksum } from "../../src/tar/checksum";
 import {
 	BLOCK_SIZE,
 	USTAR_CHECKSUM_OFFSET,
@@ -10,7 +10,7 @@ import {
 	USTAR_MAX_UID_GID,
 } from "../../src/tar/constants";
 import { readOctal } from "../../src/tar/encoding";
-import { createTarHeader } from "../helpers/packer";
+import { createTarHeader, updateChecksum } from "../helpers/packer";
 
 describe("tar checksum properties", () => {
 	it("matches the incremental checksum to the encoded header bytes", () =>
@@ -46,7 +46,7 @@ describe("tar checksum properties", () => {
 					? compactOffset
 					: compactOffset + USTAR_CHECKSUM_SIZE;
 
-			writeChecksum(block);
+			updateChecksum(block);
 
 			// This is the format definition, independent of the implementation under test:
 			// checksum bytes contribute eight ASCII spaces to the unsigned byte sum.
