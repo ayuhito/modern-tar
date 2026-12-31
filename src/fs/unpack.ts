@@ -1,7 +1,7 @@
 import { Writable } from "node:stream";
 import { transformHeader } from "../tar/options";
 import { createUnpacker } from "../tar/unpacker";
-import { createOperationQueue, getConcurrency } from "./concurrency";
+import { createOperationQueue } from "./concurrency";
 import type { FileSink } from "./file-sink";
 import { createFileSink } from "./file-sink";
 import { createPathCache } from "./path-cache";
@@ -43,8 +43,7 @@ export function unpackTar(
 	options: UnpackOptionsFS = {},
 ): Writable {
 	const unpacker = createUnpacker(options);
-	const concurrency = getConcurrency(options.concurrency);
-	const opQueue = createOperationQueue(concurrency);
+	const opQueue = createOperationQueue(options.concurrency);
 	let cancelError: Error | undefined;
 
 	// A clean destroy can happen while the destination is being initialized.
@@ -53,7 +52,6 @@ export function unpackTar(
 		directoryPath,
 		options,
 		opQueue,
-		concurrency,
 		isCancelled,
 	);
 
@@ -171,11 +169,11 @@ export function unpackTar(
 				unpacker.finish();
 				// Non-strict archives may end mid-entry, so flush the bytes received.
 				if (currentFileStream) closeCurrent();
-				// Ensure all paths are prepared before cleanup.
-				await pathCache.ready();
+				// Even an empty archive must finish creating its destination.
+				await pathCache.ready;
 				// Wait for all file ops to complete.
 				await opQueue.onIdle();
-				if (cancelError) throw cancelError;
+				if (cancelError) return cb(cancelError);
 				// Validate symlink targets after all archive-created symlinks exist.
 				linkWork = pathCache.checkSymlinks();
 				await linkWork;

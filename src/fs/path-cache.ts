@@ -5,19 +5,21 @@ import { DIRECTORY, FILE, LINK, SYMLINK } from "../tar/constants";
 import type { TarHeader } from "../tar/types";
 import { createCache } from "./cache";
 import type { createOperationQueue } from "./concurrency";
-import { normalizeHeaderName, validateBounds } from "./path";
+import {
+	type Identity,
+	normalizeHeaderName,
+	sameFile,
+	validateBounds,
+} from "./path";
 import type { UnpackOptionsFS } from "./types";
 
 const ENOENT = "ENOENT";
 const MAX_SYMLINKS = 64;
 
-type Identity = Pick<BigIntStats, "dev" | "ino">;
 type Symlink = Identity & { outPath: string; linkname: string };
 
 // Numeric stats can round distinct inode or device values to the same number.
 const linkStats = (file: string) => fs.lstat(file, { bigint: true });
-const sameFile = (a: Identity, b: Identity) =>
-	a.dev === b.dev && a.ino === b.ino;
 
 const recordSymlink = async (
 	created: Symlink[],
@@ -81,7 +83,6 @@ export const createPathCache = (
 	destDirPath: string,
 	options: UnpackOptionsFS,
 	opQueue: ReturnType<typeof createOperationQueue>,
-	concurrency: number,
 	isCancelled: () => boolean,
 ) => {
 	const { maxDepth = 1024, dmode } = options;
@@ -224,13 +225,8 @@ export const createPathCache = (
 	};
 
 	return {
-		/**
-		 * Resolves once the destination directory has been initialized.
-		 * Allows callers to wait for the mkdir to finish even if no entries are extracted.
-		 */
-		async ready(): Promise<void> {
-			await destDirPromise;
-		},
+		ready: destDirPromise,
+
 		/**
 		 * Prepares a filesystem path for extraction based on TAR header.
 		 * Handles security validation, conflict detection, and path preparation.
@@ -246,8 +242,8 @@ export const createPathCache = (
 			const destDir = await destDirPromise;
 			const outPath = path.join(destDir.symbolic, normalizedName);
 
-			// Enforce maximum directory depth to prevent DoS attacks.
-			if (maxDepth !== Infinity) {
+			// Count separators only when the path could exceed the depth limit.
+			if (normalizedName.length + 1 > maxDepth) {
 				let depth = 1;
 				for (const char of normalizedName)
 					if (char === "/" && ++depth > maxDepth)
@@ -258,10 +254,7 @@ export const createPathCache = (
 			const prevOp = pathConflicts.get(normalizedName);
 			if (prevOp) {
 				// Detect hard conflicts (file vs directory type mismatches).
-				if (
-					(prevOp === DIRECTORY && type !== DIRECTORY) ||
-					(prevOp !== DIRECTORY && type === DIRECTORY)
-				)
+				if ((prevOp === DIRECTORY) !== (type === DIRECTORY))
 					throw new Error(
 						`Path conflict ${type} over existing ${prevOp} at "${name}"`,
 					);
@@ -279,14 +272,7 @@ export const createPathCache = (
 					const safeMode = mode === undefined ? undefined : mode & 0o777;
 					// Create directory with mode from header or default.
 					await prepareDirectory(outPath, dmode ?? safeMode);
-
-					// Set directory modification time.
-					if (mtime && !isCancelled())
-						await fs.lutimes(outPath, mtime, mtime).catch(() => {
-							// Skip errors.
-						});
-
-					return;
+					break;
 				}
 
 				case FILE: {
@@ -350,14 +336,7 @@ export const createPathCache = (
 					// A symlink can change the meaning of any cached descendant path.
 					dirPromises.clear();
 					realDirCache.clear();
-
-					// Set symlink modification time.
-					if (mtime && !isCancelled())
-						await fs.lutimes(outPath, mtime, mtime).catch(() => {
-							// Skip errors.
-						});
-
-					return;
+					break;
 				}
 
 				case LINK: {
@@ -390,9 +369,12 @@ export const createPathCache = (
 				}
 
 				default:
-					// Unknown entry type.
 					return;
 			}
+
+			// Directory and symlink timestamps are best effort. Never follow links.
+			if (mtime && !isCancelled())
+				await fs.lutimes(outPath, mtime, mtime).catch(() => {});
 		},
 
 		/**
@@ -486,13 +468,12 @@ export const createPathCache = (
 
 			// Check the whole graph before removing links: deleting a loop can
 			// make later links to it look like ordinary dangling symlinks.
+			const { concurrency } = opQueue;
 			const invalid: Symlink[] = [];
 			let firstError: unknown;
 			for (let start = 0; start < symlinks.length; start += concurrency) {
 				const batch = symlinks.slice(start, start + concurrency);
-				const errors = await Promise.all(
-					batch.map((symlink) => opQueue.add(() => getSymlinkError(symlink))),
-				);
+				const errors = await Promise.all(batch.map(getSymlinkError));
 				for (const [i, error] of errors.entries()) {
 					if (error === undefined) continue;
 					if (!invalid.length) firstError = error;

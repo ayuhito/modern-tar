@@ -426,7 +426,7 @@ describe("path races and collisions", () => {
 			tmpDir,
 		}) => {
 			const queue = createOperationQueue(1);
-			const cache = createPathCache(tmpDir, {}, queue, 1, () => false);
+			const cache = createPathCache(tmpDir, {}, queue, () => false);
 			const header = (name: string): TarEntry["header"] => ({
 				name,
 				size: 0,

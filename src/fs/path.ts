@@ -1,4 +1,10 @@
+import type { BigIntStats } from "node:fs";
 import * as path from "node:path";
+
+export type Identity = Pick<BigIntStats, "dev" | "ino">;
+
+export const sameFile = (a: Identity, b: Identity) =>
+	a.dev === b.dev && a.ino === b.ino;
 
 // Validates that the given target path is within the destination directory and does not escape.
 export function validateBounds(
