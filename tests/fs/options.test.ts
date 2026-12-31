@@ -1,8 +1,12 @@
+import { Stats } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { Readable } from "node:stream";
+import { buffer } from "node:stream/consumers";
 import { pipeline } from "node:stream/promises";
 import { describe, expect } from "vitest";
 import { packTar, unpackTar } from "../../src/fs";
+import { unpackTar as readArchive } from "../../src/web";
 import { it } from "../helpers/test";
 import { writeTree } from "../helpers/tree";
 
@@ -59,6 +63,60 @@ describe("options fs", () => {
 
 			const files = await fs.readdir(extractDir);
 			expect(files).toEqual(["large.txt"]);
+		});
+
+		it("provides numeric Stats across mixed source types without changing headers", async ({
+			tmpDir,
+		}) => {
+			const source = path.join(tmpDir, "disk");
+			await fs.writeFile(source, "file");
+			const mtime = new Date(1234567890000);
+			const archive = packTar(
+				[
+					{ type: "file", source, target: "disk" },
+					{ type: "content", content: null, target: "dir/", mtime },
+					{ type: "content", content: "abc", target: "dir/data", mtime },
+					{
+						type: "stream",
+						content: Readable.from(["x"]),
+						size: 1,
+						target: "stream",
+						mode: 0o600,
+						mtime,
+					},
+				],
+				{
+					filter(name, stat) {
+						expect(stat).toBeInstanceOf(Stats);
+						expect(stat.isSocket()).toBe(false);
+						expect(stat.isSymbolicLink()).toBe(false);
+						expect(stat.isDirectory()).toBe(name === "dir/");
+						expect(stat.isFile()).toBe(name !== "dir/");
+						if (name === source) return false;
+
+						expect(stat.mtimeMs).toBe(mtime.getTime());
+						expect(stat.mtime).toEqual(mtime);
+						expect(stat.mode & 0o777).toBe(
+							name === "dir/" ? 0o755 : name === "stream" ? 0o600 : 0o644,
+						);
+						expect(stat.size).toBe(
+							name === "dir/" ? 0 : name === "stream" ? 1 : 3,
+						);
+						stat.mode = 0;
+						stat.mtime.setTime(0);
+						return true;
+					},
+				},
+			);
+
+			const entries = await readArchive(await buffer(archive), {
+				strict: true,
+			});
+			expect(entries.map(({ header }) => header)).toMatchObject([
+				{ name: "dir/", mode: 0o755, mtime },
+				{ name: "dir/data", mode: 0o644, mtime },
+				{ name: "stream", mode: 0o600, mtime },
+			]);
 		});
 
 		it("filters filesystem sources using source paths", async ({ tmpDir }) => {
