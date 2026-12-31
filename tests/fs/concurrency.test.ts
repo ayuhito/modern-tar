@@ -5,11 +5,33 @@ import { arrayBuffer } from "node:stream/consumers";
 import { pipeline } from "node:stream/promises";
 import { describe, expect } from "vitest";
 import { packTar, unpackTar } from "../../src/fs";
+import { createOperationQueue } from "../../src/fs/concurrency";
 import { createDeferred } from "../helpers/deferred";
 import { it } from "../helpers/test";
 import { writeTree } from "../helpers/tree";
 
 describe("filesystem concurrency", () => {
+	it("passes a failed operation's slot to the next task before going idle", async () => {
+		const queue = createOperationQueue(1);
+		const reason = new Error("failed");
+		const resume = createDeferred();
+		const events: string[] = [];
+		const failed = queue.add(() => {
+			throw reason;
+		});
+		const next = queue.add(async () => {
+			await resume.promise;
+			events.push("second");
+		});
+		const last = queue.add(async () => events.push("third"));
+		const idle = queue.onIdle().then(() => events.push("idle"));
+
+		await expect(failed).rejects.toBe(reason);
+		resume.resolve();
+		await Promise.all([next, last, idle]);
+		expect(events).toEqual(["second", "third", "idle"]);
+	});
+
 	it("extracts the same archive concurrently", async ({ tmpDir }) => {
 		const source = await writeTree(path.join(tmpDir, "source"), {
 			"nested/file.txt": "content",
