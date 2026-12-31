@@ -32,7 +32,7 @@ describe("filesystem concurrency", () => {
 		expect(events).toEqual(["second", "third", "idle"]);
 	});
 
-	it.for([-1, 1.5, Number.NaN])(
+	it.for([-1, 1.5, Number.NaN, Infinity])(
 		"rejects invalid concurrency %s before starting work",
 		(concurrency, { tmpDir }) => {
 			expect(() => packTar([], { concurrency })).toThrow(TypeError);
@@ -40,7 +40,7 @@ describe("filesystem concurrency", () => {
 		},
 	);
 
-	it.for([0, Infinity])(
+	it.for([0, 1])(
 		"packs and extracts with concurrency %s",
 		async (concurrency, { tmpDir }) => {
 			const source = [

@@ -16,7 +16,7 @@ import {
 import { createStreamPacker } from "../tar/packer";
 import type { TarHeader } from "../tar/types";
 import { getConcurrency } from "./concurrency";
-import { normalizeName } from "./path";
+import { normalizeName, sameFile } from "./path";
 import type { PackOptionsFS, TarSource } from "./types";
 
 type FileBody = { handle: FileHandle; size: number } | Uint8Array | Readable;
@@ -243,14 +243,13 @@ export function packTar(
 			const after = await fsp.stat(source, BIGINT_STAT);
 			if (stream.destroyed) return;
 
-			jobs =
-				before.dev === after.dev && before.ino === after.ino
-					? entries.map((entry) => ({
-							type: entry.isDirectory() ? DIRECTORY : FILE,
-							source: path.join(source, entry.name),
-							target: entry.name,
-						}))
-					: [];
+			jobs = sameFile(before, after)
+				? entries.map((entry) => ({
+						type: entry.isDirectory() ? DIRECTORY : FILE,
+						source: path.join(source, entry.name),
+						target: entry.name,
+					}))
+				: [];
 		} else {
 			// Snapshot the sources array to avoid mutation during processing.
 			jobs = sources.map((source) => ({ ...source }));
@@ -316,50 +315,41 @@ export function packTar(
 						continue;
 					}
 
-					// Workers prepare files concurrently, but hardlink targets must appear
-					// before their references. Resolve them here in archive order
+					let { header, body } = result;
+					// Resolve hardlinks in archive order, not worker completion order.
 					if (result.hardlinkId) {
-						const originalName = result.header.name;
+						const originalName = header.name;
 						const hardlinkTarget = seenHardlinks.get(result.hardlinkId);
 						if (hardlinkTarget) {
-							// A later hardlink may already own a buffer or file handle because
-							// workers prepare bodies before the writer knows which entry is first
-							if (
-								result.body &&
-								!(result.body instanceof Uint8Array) &&
-								!(result.body instanceof Readable)
-							) {
-								await closeHandle(result.body.handle);
+							// Only disk files can have a hardlink ID.
+							if (body && "handle" in body) {
+								await closeHandle(body.handle);
 								if (stream.destroyed) return;
 							}
-							result.body = undefined;
-							result.header.type = LINK;
-							result.header.linkname = hardlinkTarget.originalName;
-							result.header.size = 0;
+							body = undefined;
+							header.type = LINK;
+							header.linkname = hardlinkTarget.originalName;
+							header.size = 0;
 						}
 
 						// Map after choosing file or link so the callback sees the final type
-						if (map) result.header = map(result.header);
-						if (hardlinkTarget) {
-							// An unchanged link follows the target's mapped name, while a changed
-							// linkname is an explicit callback override
-							if (result.header.linkname === hardlinkTarget.originalName)
-								result.header.linkname = hardlinkTarget.mappedName;
-						} else {
+						if (map) header = map(header);
+						if (!hardlinkTarget) {
 							seenHardlinks.set(result.hardlinkId, {
 								originalName,
-								mappedName: result.header.name,
+								mappedName: header.name,
 							});
+						} else if (header.linkname === hardlinkTarget.originalName) {
+							// Follow the mapped name unless the callback overrode the link.
+							header.linkname = hardlinkTarget.mappedName;
 						}
 					}
 
 					// Validate a ready header before refilling slots freed by earlier jobs.
-					packer.add(result.header);
+					packer.add(header);
 					schedule();
 					if (drain) await drain;
 					if (stream.destroyed) return;
-
-					const { body } = result;
 
 					if (body instanceof Uint8Array) {
 						if (body.length) {
@@ -540,8 +530,7 @@ export function packTar(
 						if (
 							stream.destroyed ||
 							!after.isDirectory() ||
-							stat.dev !== after.dev ||
-							stat.ino !== after.ino
+							!sameFile(stat, after)
 						)
 							return;
 
@@ -601,12 +590,7 @@ export function packTar(
 					// also finish after cancellation has closed the other handles.
 					if (handle && !stream.destroyed)
 						after = await handle.stat(BIGINT_STAT);
-					if (
-						stream.destroyed ||
-						!after?.isFile() ||
-						stat.dev !== after.dev ||
-						stat.ino !== after.ino
-					) {
+					if (stream.destroyed || !after?.isFile() || !sameFile(stat, after)) {
 						if (handle) await closeHandle(handle);
 						return;
 					}
