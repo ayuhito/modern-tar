@@ -122,6 +122,33 @@ describe("createTarDecoder", () => {
 		expect(pulledBeforeCancel).toBeLessThanOrEqual(maxBufferedChunks + 2);
 	});
 
+	it.each([new Error("stop"), null])(
+		"cancels an idle source with reason %s",
+		async (reason) => {
+			const archive = await packTar([
+				{ header: { name: "a", size: 1 }, body: "x" },
+			]);
+			let cancelled: unknown;
+			const source = new ReadableStream({
+				start(controller) {
+					controller.enqueue(archive.subarray(0, BLOCK_SIZE));
+				},
+				cancel(reason) {
+					cancelled = reason;
+				},
+			});
+			const decoder = createTarDecoder();
+			const pipe = source.pipeTo(decoder.writable);
+			const reader = decoder.readable.getReader();
+			await reader.read();
+
+			await reader.cancel(reason);
+			await expect(pipe).rejects.toBe(reason);
+			expect(cancelled).toBe(reason);
+			expect(source.locked).toBe(false);
+		},
+	);
+
 	it("aborts while an unread body backpressures the writable side", async () => {
 		const body = new Uint8Array(2 * 1024 * 1024).fill(97);
 		const archive = await packTar([
@@ -138,10 +165,10 @@ describe("createTarDecoder", () => {
 		await writer.write(archive.subarray(0, chunkSize));
 		const result = await reader.read();
 		if (!result.value) throw new Error("Expected first entry");
-		const readerClosed = reader.closed.then(
-			() => null,
-			(error) => error,
-		);
+		const readerClosed = reader.closed.catch((error) => error);
+		const bodyClosed = result.value.body
+			.getReader()
+			.closed.catch((error) => error);
 
 		const fragments = Array.from(chunkBytes(archive, chunkSize, chunkSize));
 		// Fifteen more chunks leave the unread buffer just below 1 MiB. The next
@@ -152,7 +179,8 @@ describe("createTarDecoder", () => {
 
 		const reason = new Error("Abort decoder");
 		await writer.abort(reason);
-		await Promise.allSettled([blockedWrite]);
+		await expect(blockedWrite).resolves.toBeUndefined();
+		expect(await bodyClosed).toBe(reason);
 		expect(await readerClosed).toBe(reason);
 	});
 
@@ -249,6 +277,31 @@ describe("createTarDecoder", () => {
 		await expect(reader.read()).rejects.toThrow("Invalid EOF.");
 	});
 
+	it("rejects a blocked write when reading exposes an invalid EOF", async () => {
+		// Queue enough headers to pause parsing before the EOF blocks.
+		const archive = new Uint8Array(2 * 1024 * 1024);
+		archive.set(
+			await packTar(
+				["a", "b", "c"].map((name) => ({ header: { name, size: 0 } })),
+			),
+		);
+		archive[archive.length - 1] = 1;
+
+		const decoder = createTarDecoder({ strict: true });
+		const writer = decoder.writable.getWriter();
+		const write = writer.write(archive);
+		await expectPending(write);
+		const close = writer.close();
+		const read = decoder.readable.pipeTo(new WritableStream());
+		const [readError, writeError, closeError] = await Promise.all(
+			[read, write, close].map((promise) => promise.catch((error) => error)),
+		);
+
+		expect(readError).toEqual(new Error("Invalid EOF."));
+		expect(writeError).toBe(readError);
+		expect(closeError).toBe(readError);
+	});
+
 	it("rejects a stream truncated mid-entry in strict mode", async () => {
 		const archive = await packTar([
 			{
@@ -267,33 +320,22 @@ describe("createTarDecoder", () => {
 		).rejects.toThrow("Tar archive is truncated");
 	});
 
-	it("gracefully handles a stream truncated mid-entry in non-strict mode", async () => {
+	it("drains all available fragments of a truncated body in non-strict mode", async () => {
 		const archive = await packTar([
-			{
-				header: { name: "test.txt", size: 10, type: "file" },
-				body: "1234567890",
-			},
+			{ header: { name: "test.txt", size: 10 }, body: "1234567890" },
 		]);
-		const truncated = archive.slice(0, BLOCK_SIZE + 5);
+		const decoder = createTarDecoder();
+		const writer = decoder.writable.getWriter();
+		await writer.write(archive.subarray(0, BLOCK_SIZE + 2));
+		await writer.write(archive.subarray(BLOCK_SIZE + 2, BLOCK_SIZE + 5));
+		await writer.close();
 
-		const decoder = createTarDecoder({ strict: false });
-		const reader = streamFromChunks([truncated])
-			.pipeThrough(decoder)
-			.getReader();
-
+		// Start reading only after the source has ended with bytes still queued.
+		const reader = decoder.readable.getReader();
 		const { value: entry } = await reader.read();
-		expect(entry?.header.name).toBe("test.txt");
-
-		if (!entry) throw new Error("Entry is undefined");
-
-		const bodyReader = entry.body.getReader();
-		const chunk1 = await bodyReader.read();
-		expect(new TextDecoder().decode(chunk1.value)).toBe("12345"); // Read the 5 available bytes
-
-		const chunk2 = await bodyReader.read();
-		expect(chunk2.done).toBe(true); // Stream ends gracefully
-
-		const finalRead = await reader.read();
-		expect(finalRead.done).toBe(true);
+		if (!entry) throw new Error("Expected an entry");
+		expect(entry.header).toMatchObject({ name: "test.txt", size: 10 });
+		expect(await new Response(entry.body).text()).toBe("12345");
+		expect((await reader.read()).done).toBe(true);
 	});
 });
