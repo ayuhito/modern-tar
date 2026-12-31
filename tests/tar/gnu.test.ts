@@ -1,6 +1,5 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
-import { writeChecksum } from "../../src/tar/checksum";
 import {
 	BLOCK_SIZE,
 	USTAR_MAGIC_OFFSET,
@@ -12,7 +11,7 @@ import {
 import { decoder, encoder } from "../../src/tar/encoding";
 import type { TarHeader } from "../../src/tar/types";
 import { unpackTar } from "../../src/web";
-import { createTarHeader } from "../helpers/packer";
+import { createTarHeader, updateChecksum } from "../helpers/packer";
 import { GNU_INCREMENTAL_TAR, GNU_LONG_PATH, GNU_TAR } from "../web/fixtures";
 
 const createGnuMetadataArchive = (
@@ -33,7 +32,7 @@ const createGnuMetadataArchive = (
 		"ustar  ",
 		metadataHeader.subarray(USTAR_MAGIC_OFFSET, USTAR_UNAME_OFFSET),
 	);
-	writeChecksum(metadataHeader);
+	updateChecksum(metadataHeader);
 
 	const metadataBlocks = Math.ceil(metadata.length / BLOCK_SIZE) * BLOCK_SIZE;
 	const bodyBlocks = Math.ceil(body.length / BLOCK_SIZE) * BLOCK_SIZE;
@@ -75,7 +74,7 @@ describe("GNU compatibility", () => {
 				USTAR_MTIME_OFFSET,
 				USTAR_MTIME_OFFSET + USTAR_MTIME_SIZE,
 			);
-			writeChecksum(archive.subarray(0, BLOCK_SIZE));
+			updateChecksum(archive.subarray(0, BLOCK_SIZE));
 
 			const entries = await unpackTar(archive, { strict });
 			expect(entries).toHaveLength(1);
@@ -133,7 +132,7 @@ describe("GNU compatibility", () => {
 	it("treats unknown type flags as regular files", async () => {
 		const header = createTarHeader({ name: "unknown", size: 1 });
 		header[USTAR_TYPEFLAG_OFFSET] = "X".charCodeAt(0);
-		writeChecksum(header);
+		updateChecksum(header);
 		const next = createTarHeader({ name: "next.txt", size: 1 });
 		const archive = new Uint8Array(BLOCK_SIZE * 6);
 		archive.set(header);

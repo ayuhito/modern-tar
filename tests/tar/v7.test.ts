@@ -1,6 +1,5 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
-import { writeChecksum } from "../../src/tar/checksum";
 import {
 	BLOCK_SIZE,
 	FILE,
@@ -14,7 +13,7 @@ import {
 } from "../../src/tar/constants";
 import { decoder, writeOctal } from "../../src/tar/encoding";
 import { unpackTar } from "../../src/web";
-import { createTarHeader } from "../helpers/packer";
+import { createTarHeader, updateChecksum } from "../helpers/packer";
 import { V7_TAR } from "../web/fixtures";
 
 describe("V7 compatibility", () => {
@@ -48,7 +47,7 @@ describe("V7 compatibility", () => {
 			USTAR_VERSION_OFFSET,
 			USTAR_VERSION_OFFSET + USTAR_VERSION_SIZE,
 		);
-		writeChecksum(link);
+		updateChecksum(link);
 
 		const next = createTarHeader({ name: "next.txt", type: FILE, size: 1 });
 		next.fill(0, USTAR_MAGIC_OFFSET, USTAR_MAGIC_OFFSET + USTAR_MAGIC_SIZE);
@@ -57,7 +56,7 @@ describe("V7 compatibility", () => {
 			USTAR_VERSION_OFFSET,
 			USTAR_VERSION_OFFSET + USTAR_VERSION_SIZE,
 		);
-		writeChecksum(next);
+		updateChecksum(next);
 		const archive = new Uint8Array(BLOCK_SIZE * 5);
 		archive.set(link);
 		archive.set(next, BLOCK_SIZE);
