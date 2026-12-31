@@ -1,4 +1,4 @@
-import type { Stats } from "node:fs";
+import type { BigIntStats, Stats } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { DIRECTORY, FILE, LINK, SYMLINK } from "../tar/constants";
@@ -10,6 +10,58 @@ import type { UnpackOptionsFS } from "./types";
 
 const ENOENT = "ENOENT";
 const MAX_SYMLINKS = 64;
+
+type Identity = Pick<BigIntStats, "dev" | "ino">;
+type Symlink = Identity & { outPath: string; linkname: string };
+
+// Numeric stats can round distinct inode or device values to the same number.
+const linkStats = (file: string) => fs.lstat(file, { bigint: true });
+const sameFile = (a: Identity, b: Identity) =>
+	a.dev === b.dev && a.ino === b.ino;
+
+const recordSymlink = async (
+	created: Symlink[],
+	outPath: string,
+	linkname: string,
+) => {
+	let stat: BigIntStats;
+	let lookupError: unknown;
+	try {
+		stat = await linkStats(outPath);
+	} catch (error) {
+		// Creation succeeded. Retry only to identify our link for cleanup;
+		// never turn a failed extraction into a successful one.
+		if ((error as NodeJS.ErrnoException).code === ENOENT) throw error;
+		lookupError = error;
+		const retry = await linkStats(outPath).catch(() => undefined);
+		if (!retry?.isSymbolicLink()) throw error;
+		const target = await fs.readlink(outPath).catch(() => undefined);
+		if (target !== linkname.replaceAll("/", path.sep)) throw error;
+		stat = retry;
+	}
+	if (!stat.isSymbolicLink())
+		throw new Error("Symlink changed during creation.");
+	created.push({ outPath, linkname, dev: stat.dev, ino: stat.ino });
+	if (lookupError) throw lookupError;
+};
+
+const checkLinkParent = async (file: string) => {
+	const parent = path.dirname(file);
+	if ((await fs.realpath(parent)) !== parent)
+		throw new Error("Link parent changed.");
+};
+
+// Recheck both the leaf and its real parent before removing an invalid link.
+const removeCreatedLink = async (
+	file: string,
+	created: Symlink | BigIntStats,
+) => {
+	const current = await linkStats(file);
+	if (!sameFile(current, created)) return;
+	if ("linkname" in created && !current.isSymbolicLink()) return;
+	await checkLinkParent(file);
+	await fs.unlink(file);
+};
 
 // On Windows, both forward and backward slashes are valid path separators.
 const linkSep = process.platform === "win32" ? /[/\\]/ : "/";
@@ -30,6 +82,7 @@ export const createPathCache = (
 	options: UnpackOptionsFS,
 	opQueue: ReturnType<typeof createOperationQueue>,
 	concurrency: number,
+	isCancelled: () => boolean,
 ) => {
 	const { maxDepth = 1024, dmode } = options;
 	// Serializes directory creation operations within the same directory tree.
@@ -39,7 +92,7 @@ export const createPathCache = (
 	// Stores hardlinks to be created after all files are written.
 	const deferredLinks: Array<{ linkTarget: string; outPath: string }> = [];
 	// Stores archive-created symlinks for final validation.
-	let symlinks: Array<[string, string]> | undefined;
+	let symlinks: Symlink[] | undefined;
 	// Caches resolved real paths for symlinked directories.
 	const realDirCache = createCache<Promise<string>>();
 
@@ -52,10 +105,11 @@ export const createPathCache = (
 			if ((err as NodeJS.ErrnoException).code === ENOENT) {
 				// Handle race condition where parent directory was removed between resolve and mkdir.
 				const parentDir = path.dirname(symbolic);
-				if (parentDir === symbolic) throw err;
+				if (parentDir === symbolic || isCancelled()) throw err;
 
 				// Ensure parent exists, then retry creating target directory.
 				await fs.mkdir(parentDir, { recursive: true });
+				if (isCancelled()) throw err;
 				await fs.mkdir(symbolic, { recursive: true });
 			} else {
 				throw err;
@@ -124,6 +178,7 @@ export const createPathCache = (
 
 			// Recursively ensure parent directory exists first.
 			await prepareDirectory(path.dirname(dirPath));
+			if (isCancelled()) return;
 
 			try {
 				const stat = await fs.lstat(dirPath);
@@ -156,7 +211,8 @@ export const createPathCache = (
 				throw new Error(`"${dirPath}" is not a valid directory component.`);
 			} catch (err: unknown) {
 				if ((err as NodeJS.ErrnoException).code === ENOENT) {
-					// Path does not exist.
+					// Cancellation can arrive while checking a missing ancestor.
+					if (isCancelled()) return;
 					await fs.mkdir(dirPath, { mode: mode ?? options.dmode });
 					return;
 				}
@@ -185,6 +241,8 @@ export const createPathCache = (
 		 * @returns The output path if the entry is a file that needs to be streamed.
 		 */
 		async preparePath(header: TarHeader): Promise<string | undefined> {
+			// A queued entry may have been cancelled while waiting for a slot.
+			if (isCancelled()) return;
 			const { name, linkname, type, mode, mtime } = header;
 
 			const normalizedName = normalizeHeaderName(name);
@@ -226,7 +284,7 @@ export const createPathCache = (
 					await prepareDirectory(outPath, dmode ?? safeMode);
 
 					// Set directory modification time.
-					if (mtime)
+					if (mtime && !isCancelled())
 						await fs.lutimes(outPath, mtime, mtime).catch(() => {
 							// Skip errors.
 						});
@@ -277,22 +335,27 @@ export const createPathCache = (
 					);
 					const realOutPath = path.join(realParentDir, path.basename(outPath));
 
+					if (isCancelled()) return;
+					// Cancellation can arrive before the first symlink() settles.
+					const created = (symlinks ??= []);
 					try {
 						await fs.symlink(linkname, realOutPath);
 					} catch (err) {
 						if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+						if (isCancelled()) return;
 						await fs.rm(realOutPath, { force: true });
 						if ((await fs.realpath(parentDir)) !== realParentDir)
 							throw new Error("Symlink parent changed.");
+						if (isCancelled()) return;
 						await fs.symlink(linkname, realOutPath);
 					}
-					(symlinks ??= []).push([normalizedName, linkname]);
+					await recordSymlink(created, realOutPath, linkname);
 					// A symlink can change the meaning of any cached descendant path.
 					dirPromises.clear();
 					realDirCache.clear();
 
 					// Set symlink modification time.
-					if (mtime)
+					if (mtime && !isCancelled())
 						await fs.lutimes(outPath, mtime, mtime).catch(() => {
 							// Skip errors.
 						});
@@ -344,7 +407,10 @@ export const createPathCache = (
 		async checkSymlinks() {
 			if (!symlinks) return;
 
-			const { symbolic: dest, real } = await destDirPromise;
+			// Normal finalization already drained the queue. On cancellation an
+			// in-flight symlink can still be added to the list.
+			if (isCancelled()) await opQueue.onIdle();
+			const { real } = await destDirPromise;
 			// realpath results are canonical, so reuse one boundary prefix instead of
 			// resolving both paths again for every symlink.
 			const realPrefix = real + path.sep;
@@ -363,11 +429,10 @@ export const createPathCache = (
 				return parts;
 			};
 			// Return errors as values so each batch can report them in archive order.
-			const getSymlinkError = async ([name, storedLinkname]: [
-				string,
-				string,
-			]): Promise<unknown | undefined> => {
-				const outPath = path.join(dest, name);
+			const getSymlinkError = async ({
+				outPath,
+				linkname: storedLinkname,
+			}: Symlink): Promise<unknown | undefined> => {
 				try {
 					try {
 						const resolved = await fs.realpath(outPath);
@@ -422,7 +487,10 @@ export const createPathCache = (
 				}
 			};
 
-			// Validate concurrently without queuing the entire archive at once.
+			// Check the whole graph before removing links: deleting a loop can
+			// make later links to it look like ordinary dangling symlinks.
+			const invalid: Symlink[] = [];
+			let firstError: unknown;
 			for (let start = 0; start < symlinks.length; start += concurrency) {
 				const batch = symlinks.slice(start, start + concurrency);
 				const errors = await Promise.all(
@@ -430,10 +498,19 @@ export const createPathCache = (
 				);
 				for (const [i, error] of errors.entries()) {
 					if (error === undefined) continue;
-					await fs.rm(path.join(dest, batch[i][0]), { force: true });
-					throw error;
+					if (!invalid.length) firstError = error;
+					invalid.push(batch[i]);
 				}
 			}
+
+			for (const link of invalid) {
+				try {
+					await removeCreatedLink(link.outPath, link);
+				} catch {
+					// Keep the original validation error and try the remaining links.
+				}
+			}
+			if (invalid.length) throw firstError;
 		},
 
 		/**
@@ -443,6 +520,7 @@ export const createPathCache = (
 		async applyLinks() {
 			const destRoot = (await destDirPromise).real;
 			for (const { linkTarget, outPath } of deferredLinks) {
+				if (isCancelled()) return;
 				try {
 					const realTargetDir = await fs.realpath(path.dirname(linkTarget));
 					validateBounds(
@@ -457,7 +535,7 @@ export const createPathCache = (
 					// These reads are independent. Queue and settle both to preserve the
 					// configured concurrency and error order.
 					const [targetResult, outDirResult] = await Promise.allSettled([
-						opQueue.add(() => fs.lstat(realTarget)),
+						opQueue.add(() => linkStats(realTarget)),
 						opQueue.add(() => fs.realpath(path.dirname(outPath))),
 					]);
 					if (targetResult.status === "rejected") throw targetResult.reason;
@@ -473,6 +551,7 @@ export const createPathCache = (
 						`Hardlink "${outPath}" points outside the extraction directory.`,
 					);
 					const realOutPath = path.join(realOutDir, path.basename(outPath));
+					if (isCancelled()) return;
 
 					try {
 						await fs.link(realTarget, realOutPath);
@@ -481,26 +560,33 @@ export const createPathCache = (
 						if (code !== "EEXIST" && code !== ENOENT) throw err;
 
 						try {
-							const outStat = await fs.lstat(realOutPath);
-							if (
-								outStat.dev === targetStat.dev &&
-								outStat.ino === targetStat.ino
-							)
-								continue;
-							await fs.rm(realOutPath, { force: true });
+							const outStat = await linkStats(realOutPath);
+							if (sameFile(outStat, targetStat)) continue;
+							if (code === "EEXIST") {
+								await checkLinkParent(realOutPath);
+								if (isCancelled()) return;
+								await fs.unlink(realOutPath);
+							}
 						} catch (err: unknown) {
 							if ((err as NodeJS.ErrnoException).code !== ENOENT) throw err;
 						}
 
+						await checkLinkParent(realOutPath);
+						if (isCancelled()) return;
 						await fs.link(realTarget, realOutPath);
 					}
 
-					const linkStat = await fs.lstat(realOutPath);
-					if (
-						linkStat.dev !== targetStat.dev ||
-						linkStat.ino !== targetStat.ino
-					) {
-						await fs.rm(realOutPath, { force: true });
+					// Always verify a link we created, even if cancelled during link().
+					const linkStat = await linkStats(realOutPath);
+					if (!sameFile(linkStat, targetStat)) {
+						// A different output file may have replaced our link.
+						try {
+							const currentTarget = await linkStats(realTarget);
+							if (sameFile(linkStat, currentTarget))
+								await removeCreatedLink(realOutPath, linkStat);
+						} catch {
+							// Cleanup must not mask the identity mismatch.
+						}
 						throw new Error(
 							`Hardlink target "${linkTarget}" changed during creation for link at "${outPath}".`,
 						);
