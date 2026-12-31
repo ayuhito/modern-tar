@@ -187,22 +187,25 @@ describe("pack", () => {
 	it("uses archive-ordered device and inode identities for hard links", async ({
 		tmpDir,
 	}) => {
-		// A worker for a later link can finish first, while the same inode on
-		// another device still identifies a different file
+		// The filter sees the same rounded inode for all four files. Only the
+		// second one shares both the exact inode and device with the first.
+		const ino = 2n ** 53n;
 		const headers = await packMockHardlinks(
 			tmpDir,
 			[
-				{ name: "first.txt", dev: 1n, ino: 42n, initialDelay: 20 },
-				{ name: "second.txt", dev: 1n, ino: 42n },
-				{ name: "third.txt", dev: 2n, ino: 42n },
+				{ name: "first.txt", dev: 1n, ino, initialDelay: 20 },
+				{ name: "second.txt", dev: 1n, ino },
+				{ name: "third.txt", dev: 2n, ino },
+				{ name: "fourth.txt", dev: 1n, ino: ino + 1n },
 			],
-			{ concurrency: 2 },
+			{ concurrency: 2, filter: (_, stat) => stat.ino === Number(ino) },
 		);
 
 		expect(headers).toMatchObject([
 			{ name: "first.txt", type: "file" },
 			{ linkname: "first.txt", name: "second.txt", type: "link" },
 			{ name: "third.txt", type: "file" },
+			{ name: "fourth.txt", type: "file" },
 		]);
 	});
 
@@ -307,6 +310,33 @@ describe("pack", () => {
 		const extractedFile = path.join(destDir, longFileName);
 		const content = await fsp.readFile(extractedFile, "utf-8");
 		expect(content).toBe("pax path test");
+	});
+
+	it("passes numeric file stats to filters without exposing internal identity", async ({
+		tmpDir,
+	}) => {
+		const file = path.join(tmpDir, "file.txt");
+		await fsp.writeFile(file, "abc");
+		const time = 1_700_000_000.12375;
+		await fsp.utimes(file, time, time);
+		const stat = await fsp.lstat(file);
+		const archive = packTar(tmpDir, {
+			filter(_path, info) {
+				expect(info.isFile()).toBe(true);
+				expect(info.mode & 0o777).toBe(stat.mode & 0o777);
+				expect(info.size).toBe(3);
+				expect(info.ino).toBe(stat.ino);
+				expect(info.mtimeMs).toBe(stat.mtimeMs);
+				expect(info.mtime).toEqual(stat.mtime);
+				info.ino = 0;
+				return true;
+			},
+		});
+
+		const [entry] = await unpackTarBuffer(await buffer(archive), {
+			strict: true,
+		});
+		expect(entry.header.name).toBe("file.txt");
 	});
 
 	it("does not emit later entries when an earlier job fails", async ({
