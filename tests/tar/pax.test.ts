@@ -17,6 +17,16 @@ import { packTar, unpackTar } from "../../src/web";
 import { createTarHeader } from "../helpers/packer";
 import { PAX_TAR, UNICODE_TAR } from "../web/fixtures";
 
+const paxEntry = (
+	type: "pax-header" | "pax-global-header",
+	pax: Record<string, string>,
+) => {
+	const entry = generatePax({ name: "meta", size: 0, pax });
+	if (!entry) throw new Error("Expected PAX data");
+	entry.header.type = type;
+	return entry;
+};
+
 describe("PAX format", () => {
 	it.each([false, true])(
 		"waits for an incomplete metadata block until input ends (strict: %s)",
@@ -332,29 +342,23 @@ describe("PAX format", () => {
 		});
 	});
 
-	it("isolates global PAX attributes and applies local overrides only once", async () => {
-		const body = encoder.encode("18 comment=global\n");
+	it("overrides global PAX attributes for one entry only", async () => {
+		const globals = { comment: "global", ["__proto__"]: "data" };
 		const archive = await packTar([
-			{
-				header: {
-					name: "global",
-					type: "pax-global-header",
-					size: body.length,
-				},
-				body,
-			},
+			paxEntry("pax-global-header", globals),
 			{ header: { name: "first", size: 0 } },
 			{ header: { name: "second", size: 0, pax: { comment: "local" } } },
 			{ header: { name: "third", size: 0 } },
 		]);
 
 		const entries = await unpackTar(archive, { strict: true });
-		expect(entries.map(({ header }) => header.pax?.comment)).toEqual([
-			"global",
-			"local",
-			"global",
+		const attributes = entries.map(({ header }) => header.pax);
+		expect(attributes).toEqual([
+			globals,
+			{ ...globals, comment: "local" },
+			globals,
 		]);
-		expect(entries[0].header.pax).not.toBe(entries[2].header.pax);
+		expect(attributes[0]).not.toBe(attributes[2]);
 	});
 
 	it.each([
@@ -365,17 +369,10 @@ describe("PAX format", () => {
 		const pax = Object.fromEntries(
 			Array.from({ length: count }, (_, i) => [`key${i}`, "value"]),
 		);
-		const generated = generatePax({ name: "file", size: 0, pax });
-		if (!generated) throw new Error("Expected PAX data");
-		const { body } = generated;
-		const paddedSize = (body.length + BLOCK_SIZE - 1) & ~(BLOCK_SIZE - 1);
-		const archive = new Uint8Array(BLOCK_SIZE + paddedSize + BLOCK_SIZE * 3);
-		archive.set(createTarHeader({ name: "meta", type, size: body.length }));
-		archive.set(body, BLOCK_SIZE);
-		archive.set(
-			createTarHeader({ name: "file", size: 0 }),
-			BLOCK_SIZE + paddedSize,
-		);
+		const archive = await packTar([
+			paxEntry(type, pax),
+			{ header: { name: "file", size: 0 } },
+		]);
 
 		for (const strict of [false, true]) {
 			const result = unpackTar(archive, { strict });
