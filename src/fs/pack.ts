@@ -353,9 +353,12 @@ export function packTar(
 
 					if (body instanceof Uint8Array) {
 						if (body.length) {
+							const job = jobs[writeIndex];
 							packer.write(
 								body,
-								jobs[writeIndex].type === "content" ? "copy" : "direct",
+								job.type === "content" && typeof job.content !== "string"
+									? "copy"
+									: "direct",
 							);
 							if (drain) await drain;
 						}
