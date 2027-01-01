@@ -1,7 +1,7 @@
 import { isBodyless } from "./body";
 import { BLOCK_SIZE, BLOCK_SIZE_MASK, USTAR_MAX_SIZE } from "./constants";
 import { writeTarHeader } from "./header";
-import { generatePax } from "./pax";
+import { findUstarSplit, generatePax } from "./pax";
 import type { TarHeader } from "./types";
 
 interface TarOutput {
@@ -53,8 +53,9 @@ export const createPacker = (output: TarOutput) => {
 				entry.mtime = new Date(0);
 			}
 
-			const block = writeTarHeader(entry, output.nextHeaderBlock());
-			const pax = generatePax(entry);
+			const split = findUstarSplit(entry.name);
+			const block = writeTarHeader(entry, output.nextHeaderBlock(), split);
+			const pax = generatePax(entry, split);
 			if (pax) {
 				const paxBlock = writeTarHeader(pax.header, output.nextHeaderBlock());
 				output.write(paxBlock);

@@ -279,6 +279,18 @@ describe("PAX format", () => {
 		);
 	});
 
+	it("leaves the USTAR prefix empty when an explicit PAX path wins", async () => {
+		const name = `${"a".repeat(100)}/file`;
+		const pax = { path: "override" };
+		const archive = await packTar([{ header: { name, size: 0, pax } }]);
+
+		// The file header follows the PAX header and one block of attributes.
+		const block = archive.subarray(2 * BLOCK_SIZE, 3 * BLOCK_SIZE);
+		expect(parseUstarHeader(block, true).prefix).toBe("");
+		const [entry] = await unpackTar(archive, { strict: true });
+		expect(entry.header.name).toBe(pax.path);
+	});
+
 	it("truncates the PAX header name at byte 100 without leaking earlier names", async () => {
 		const prefix = "a".repeat(89);
 		const pax = { comment: "test" };

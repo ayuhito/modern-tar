@@ -31,7 +31,7 @@ const isUtf8TooLong = (value: string, limit: number) => {
 	return utf8Length(value) > limit;
 };
 
-const getPaxRecords = (header: TarHeader) => {
+const getPaxRecords = (header: TarHeader, needsPath: boolean) => {
 	// Ordinary USTAR entries need no record object.
 	let records: Record<string, string> | undefined;
 	const set = (key: string, value: string) => {
@@ -39,12 +39,7 @@ const getPaxRecords = (header: TarHeader) => {
 		records[key] = value;
 	};
 
-	if (
-		isUtf8TooLong(header.name, USTAR_NAME_SIZE) &&
-		!findUstarSplit(header.name)
-	) {
-		set("path", header.name);
-	}
+	if (needsPath) set("path", header.name);
 	if (header.linkname && isUtf8TooLong(header.linkname, USTAR_LINKNAME_SIZE))
 		set("linkpath", header.linkname);
 
@@ -100,8 +95,11 @@ const createPaxHeader = (header: TarHeader, size: number): TarHeader => {
 	};
 };
 
-export function generatePax(header: TarHeader) {
-	const records = getPaxRecords(header);
+export function generatePax(
+	header: TarHeader,
+	split = findUstarSplit(header.name),
+) {
+	const records = getPaxRecords(header, split === "pax");
 	if (!records) return null;
 
 	const body = encodePaxRecords(records);
@@ -110,21 +108,12 @@ export function generatePax(header: TarHeader) {
 	return { header: createPaxHeader(header, body.length), body };
 }
 
-// Tries to split a long path into a USTAR compatible name and prefix.
-// Uses byte lengths to correctly handle multi-byte UTF-8 characters.
+// Decide once whether the UTF-8 path fits the name field, splits, or needs PAX.
 export function findUstarSplit(
 	path: string,
-): { name: string; prefix: string } | null {
-	// A USTAR split only applies to UTF-8 paths that overflow name[100] but
-	// still fit within prefix[155] + "/" + name[100].
-	//
-	// Returning null here signals to the caller that a USTAR split is not possible
-	// and a PAX record should be used instead.
-	if (
-		!isUtf8TooLong(path, USTAR_NAME_SIZE) ||
-		isUtf8TooLong(path, USTAR_SPLIT_MAX_SIZE)
-	)
-		return null;
+): "name" | "pax" | { name: string; prefix: string } {
+	if (!isUtf8TooLong(path, USTAR_NAME_SIZE)) return "name";
+	if (isUtf8TooLong(path, USTAR_SPLIT_MAX_SIZE)) return "pax";
 
 	// Find the rightmost '/' that allows both parts to fit within byte limits.
 	for (let i = path.length - 1; i > 0; i--) {
@@ -140,5 +129,5 @@ export function findUstarSplit(
 			return { prefix, name };
 	}
 
-	return null; // No valid split point found.
+	return "pax";
 }
