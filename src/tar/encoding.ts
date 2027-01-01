@@ -1,4 +1,4 @@
-export const encoder = new TextEncoder();
+export const encoder = /* @__PURE__ */ new TextEncoder();
 export const decoder = new TextDecoder();
 
 // Writes a string to the view, truncating if necessary.
