@@ -431,6 +431,19 @@ describe("pack", () => {
 		expect(archiveText).not.toContain("XXXXXXXXXXXX");
 	});
 
+	it("keeps entries aligned when encoded strings are transferred", async () => {
+		const content = "夏🌱".repeat(101);
+		const archive = packTar([
+			{ type: "content", content, target: "unicode.txt" },
+			{ type: "content", content: "next", target: "next.txt" },
+		]);
+
+		const [first, next] = await transferArchive(archive);
+		expect(first.data).toEqual(new TextEncoder().encode(content));
+		expect(next.header.name).toBe("next.txt");
+		expect(next.data).toEqual(new TextEncoder().encode("next"));
+	});
+
 	it.for(["content", "stream"] as const)(
 		"isolates %s buffers from consumers that transfer archive chunks",
 		async (type) => {
