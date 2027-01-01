@@ -1,4 +1,4 @@
-import { isBodyless, normalizeBody } from "../tar/body";
+import { encodeBody, isBodyless } from "../tar/body";
 import { BLOCK_SIZE } from "../tar/constants";
 import { transformHeader } from "../tar/options";
 import { createPacker } from "../tar/packer";
@@ -117,7 +117,7 @@ export async function packTar(
 		} else if (body) {
 			let chunk: Uint8Array;
 			try {
-				chunk = await normalizeBody(body);
+				chunk = encodeBody(body);
 			} catch {
 				throw new TypeError(
 					`Unsupported content type for entry "${entry.header.name}".`,
