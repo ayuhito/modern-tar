@@ -210,11 +210,11 @@ describe("packTar", () => {
 	] as const)(
 		"checks declared size %i for buffered bodies",
 		async (size, error) => {
-			await expect(
-				packTar([
-					{ header: { name: "file", size }, body: Uint8Array.of(1, 2) },
-				]),
-			).rejects.toThrow(error);
+			for (const body of [Uint8Array.of(1, 2), "é", new ArrayBuffer(2)]) {
+				await expect(
+					packTar([{ header: { name: "file", size }, body }]),
+				).rejects.toThrow(error);
+			}
 		},
 	);
 
