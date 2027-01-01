@@ -70,7 +70,7 @@ const encodePaxRecords = (records: Record<string, string>) => {
 		// is 100, which needs three digits, so the actual length is 101.
 		const estimate = bytes + String(bytes).length;
 		const length = bytes + String(estimate).length;
-		body += `${length}${field}`;
+		body += length + field;
 	}
 
 	// An explicit but empty pax object has no records to emit.
