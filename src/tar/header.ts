@@ -234,15 +234,16 @@ export function applyOverrides(
 	header: TarHeader,
 	overrides: HeaderOverrides,
 ): void {
-	if (overrides.name !== undefined) header.name = overrides.name;
-	if (overrides.linkname !== undefined) header.linkname = overrides.linkname;
-	if (overrides.size !== undefined) header.size = overrides.size;
+	for (const key of ["name", "linkname", "uname", "gname"] as const) {
+		if (overrides[key] !== undefined) header[key] = overrides[key];
+	}
+	for (const key of ["size", "uid", "gid"] as const) {
+		if (overrides[key] !== undefined) header[key] = overrides[key];
+	}
+
 	if (overrides.mtime !== undefined)
 		header.mtime = new Date(overrides.mtime * 1000);
-	if (overrides.uid !== undefined) header.uid = overrides.uid;
-	if (overrides.gid !== undefined) header.gid = overrides.gid;
-	if (overrides.uname !== undefined) header.uname = overrides.uname;
-	if (overrides.gname !== undefined) header.gname = overrides.gname;
+
 	// Spread defines arbitrary attribute names (including __proto__) as data.
 	if (overrides.pax) header.pax = { ...header.pax, ...overrides.pax };
 }
