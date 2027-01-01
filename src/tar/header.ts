@@ -75,21 +75,19 @@ const readMagic = (block: Uint8Array) => {
 export function writeTarHeader(
 	header: TarHeader,
 	view: Uint8Array,
+	split = findUstarSplit(header.name),
 ): Uint8Array {
 	// Entries without a data body (like directories) have a size of 0.
 	const size = isBodyless(header) ? 0 : (header.size ?? 0);
 
-	// If a filename is >100 chars, USTAR allows splitting it into a 155-char prefix and a 100-char name.
+	// USTAR allows a 155-byte prefix and a 100-byte name.
 	let name = header.name;
 	let prefix = "";
 
-	// Do not attempt to split if a PAX header is being used for the path.
-	if (!header.pax?.path) {
-		const split = findUstarSplit(name);
-		if (split) {
-			name = split.name;
-			prefix = split.prefix;
-		}
+	// An explicit PAX path takes precedence over a USTAR split.
+	if (typeof split !== "string" && !header.pax?.path) {
+		name = split.name;
+		prefix = split.prefix;
 	}
 
 	const mode =

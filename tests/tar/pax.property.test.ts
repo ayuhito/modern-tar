@@ -75,13 +75,15 @@ describe("PAX properties", () => {
 			);
 			const path = parts.join("/");
 			const split = findUstarSplit(path);
+			const bytes = encoder.encode(path).length;
 
-			if (split) {
+			if (typeof split !== "string") {
+				expect(bytes).toBeGreaterThan(100);
 				expect(`${split.prefix}/${split.name}`).toBe(path);
 				expect(encoder.encode(split.prefix).length).toBeLessThanOrEqual(155);
 				expect(encoder.encode(split.name).length).toBeLessThanOrEqual(100);
 			} else {
-				const bytes = encoder.encode(path).length;
+				expect(split).toBe(bytes <= 100 ? "name" : "pax");
 				expect(
 					bytes <= 100 ||
 						bytes > 256 ||
