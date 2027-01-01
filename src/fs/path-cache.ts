@@ -16,6 +16,9 @@ import type { UnpackOptionsFS } from "./types";
 const ENOENT = "ENOENT";
 const MAX_SYMLINKS = 64;
 
+const pathError = (kind: "File" | "Symlink" | "Hardlink", name: string) =>
+	`${kind} "${name}" points outside the extraction directory.`;
+
 type Symlink = Identity & { outPath: string; linkname: string };
 
 // Numeric stats can round distinct inode or device values to the same number.
@@ -186,20 +189,16 @@ export const createPathCache = (
 
 				// If path is a symlink, validate it points to a directory within bounds.
 				if (stat.isSymbolicLink()) {
+					const message = pathError("Symlink", dirPath);
 					try {
-						const realPath = await getRealDir(
-							dirPath,
-							`Symlink "${dirPath}" points outside the extraction directory.`,
-						);
+						const realPath = await getRealDir(dirPath, message);
 						const realStat = await fs.stat(realPath);
 
 						// If the symlink points to a directory, return early.
 						if (realStat.isDirectory()) return;
 					} catch (err) {
 						if ((err as NodeJS.ErrnoException).code === ENOENT)
-							throw new Error(
-								`Symlink "${dirPath}" points outside the extraction directory.`,
-							);
+							throw new Error(message);
 
 						throw err;
 					}
@@ -281,10 +280,7 @@ export const createPathCache = (
 					// Anchor the file to its validated real parent before its open
 					// overlaps later entries.
 					return path.join(
-						await getRealDir(
-							parentDir,
-							`File "${name}" points outside the extraction directory.`,
-						),
+						await getRealDir(parentDir, pathError("File", name)),
 						path.basename(outPath),
 					);
 				}
@@ -296,11 +292,9 @@ export const createPathCache = (
 					if (!linkname) return;
 
 					// Validate the lexical symlink target before writing the link.
-					validateBounds(
-						path.resolve(parentDir, linkname),
-						destDir.symbolic,
-						`Symlink "${linkname}" points outside the extraction directory.`,
-					);
+					const target = path.resolve(parentDir, linkname);
+					const message = pathError("Symlink", linkname);
+					validateBounds(target, destDir.symbolic, message);
 
 					await prepareDirectory(parentDir);
 
@@ -314,7 +308,7 @@ export const createPathCache = (
 					validateBounds(
 						path.resolve(realParentDir, linkname),
 						destDir.real,
-						`Symlink "${linkname}" points outside the extraction directory.`,
+						message,
 					);
 					const realOutPath = path.join(realParentDir, path.basename(outPath));
 
@@ -347,16 +341,14 @@ export const createPathCache = (
 
 					// Hardlinks must be relative paths.
 					if (path.isAbsolute(linkname))
-						throw new Error(
-							`Hardlink "${linkname}" points outside the extraction directory.`,
-						);
+						throw new Error(pathError("Hardlink", linkname));
 
 					// Build and validate hardlink target path.
 					const linkTarget = path.join(destDir.symbolic, linkname);
 					validateBounds(
 						linkTarget,
 						destDir.symbolic,
-						`Hardlink "${linkname}" points outside the extraction directory.`,
+						pathError("Hardlink", linkname),
 					);
 
 					// Defer hardlink creation until after all files are written.
@@ -416,9 +408,7 @@ export const createPathCache = (
 					try {
 						const resolved = await fs.realpath(outPath);
 						if (resolved !== real && !resolved.startsWith(realPrefix))
-							throw new Error(
-								`Symlink "${storedLinkname}" points outside the extraction directory.`,
-							);
+							throw new Error(pathError("Symlink", storedLinkname));
 						return;
 					} catch (err: unknown) {
 						if ((err as NodeJS.ErrnoException).code !== ENOENT) throw err;
@@ -426,7 +416,7 @@ export const createPathCache = (
 
 					if (!(await fs.lstat(outPath)).isSymbolicLink()) return;
 					const linkname = await fs.readlink(outPath);
-					const message = `Symlink "${linkname}" points outside the extraction directory.`;
+					const message = pathError("Symlink", linkname);
 					const realParent = await fs.realpath(path.dirname(outPath));
 					validateBounds(realParent, real, message);
 					const resolvedParts = linkParts(path.relative(real, realParent));
@@ -504,7 +494,7 @@ export const createPathCache = (
 					validateBounds(
 						realTargetDir,
 						destRoot,
-						`Hardlink "${linkTarget}" points outside the extraction directory.`,
+						pathError("Hardlink", linkTarget),
 					);
 					const realTarget = path.join(
 						realTargetDir,
@@ -523,11 +513,7 @@ export const createPathCache = (
 
 					if (outDirResult.status === "rejected") throw outDirResult.reason;
 					const realOutDir = outDirResult.value;
-					validateBounds(
-						realOutDir,
-						destRoot,
-						`Hardlink "${outPath}" points outside the extraction directory.`,
-					);
+					validateBounds(realOutDir, destRoot, pathError("Hardlink", outPath));
 					const realOutPath = path.join(realOutDir, path.basename(outPath));
 					if (isCancelled()) return;
 
