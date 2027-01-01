@@ -5,7 +5,6 @@ interface ChunkQueue {
 	available(): number;
 	peek(bytes: number): Readonly<Uint8Array> | null;
 	discard(bytes: number): void;
-	pull(bytes: number): Uint8Array | null;
 	pull(bytes: number, callback: (chunk: Uint8Array) => boolean): number;
 }
 
@@ -46,28 +45,10 @@ export const createChunkQueue = (): ChunkQueue => {
 		}
 	};
 
-	/**
-	 * Read a specific number of bytes into a readable buffer.
-	 *
-	 * @returns `null` if not enough data is available.
-	 * @returns `Uint8Array` of the requested size otherwise.
-	 * @returns Number of bytes fed if a callback is provided.
-	 */
-	function pull(bytes: number): Uint8Array | null;
 	function pull(
 		bytes: number,
 		callback: (chunk: Uint8Array) => boolean,
-	): number;
-	function pull(
-		bytes: number,
-		callback?: (chunk: Uint8Array) => boolean,
-	): Uint8Array | number | null {
-		if (!callback) {
-			const chunk = queue.peek(bytes);
-			if (chunk) queue.discard(bytes);
-			return chunk;
-		}
-
+	): number {
 		const limit = Math.min(bytes, totalAvailable);
 		let fed = 0;
 
@@ -85,7 +66,7 @@ export const createChunkQueue = (): ChunkQueue => {
 		return fed;
 	}
 
-	const queue: ChunkQueue = {
+	return {
 		/** Adds a new chunk to the end of the queue. */
 		push: (chunk: Uint8Array): void => {
 			if (chunk.length === 0) return;
@@ -154,6 +135,4 @@ export const createChunkQueue = (): ChunkQueue => {
 
 		pull,
 	};
-
-	return queue;
 };

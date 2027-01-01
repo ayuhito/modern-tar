@@ -116,10 +116,9 @@ export const createUnpacker = (options: DecoderOptions = {}) => {
 
 					// Consume the meta header and its body, then apply the metadata.
 					discard(BLOCK_SIZE);
-					const metaBlock = pull(paddedSize) as Uint8Array;
-					const overrides = metaParser(
-						metaBlock.subarray(0, internalHeader.size),
-					);
+					const metaBlock = peek(internalHeader.size) as Uint8Array;
+					discard(paddedSize);
+					const overrides = metaParser(metaBlock);
 
 					// An intervening metadata header ends a local PAX override.
 					// GNU long names and link targets can span multiple headers.
