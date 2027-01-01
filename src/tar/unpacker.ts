@@ -125,11 +125,14 @@ export const createUnpacker = (options: DecoderOptions = {}) => {
 					if (localOverrides?.pax) localOverrides = undefined;
 
 					if (internalHeader.type === "pax-global-header") {
-						if (
-							overrides.pax &&
-							Object.keys(overrides.pax).length > MAX_GLOBAL_PAX_KEYS
-						)
-							throw new Error("Too many global attributes.");
+						if (overrides.pax) {
+							if (Object.keys(overrides.pax).length > MAX_GLOBAL_PAX_KEYS)
+								throw new Error("Too many global attributes.");
+
+							// Each entry gets its own copy. Cloning a plain object is faster
+							// than cloning the parser's null-prototype map each time.
+							overrides.pax = { ...overrides.pax };
+						}
 
 						globalOverrides ??= {};
 						Object.assign(globalOverrides, overrides);
