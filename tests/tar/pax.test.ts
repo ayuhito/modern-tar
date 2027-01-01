@@ -342,6 +342,15 @@ describe("PAX format", () => {
 		});
 	});
 
+	it("lets PAX clear the user name and set the user ID to zero", async () => {
+		const header = { name: "file", size: 0, uid: 42, uname: "user" };
+		const pax = { uid: "0", uname: "" };
+		const archive = await packTar([{ header: { ...header, pax } }]);
+
+		const [entry] = await unpackTar(archive, { strict: true });
+		expect(entry.header).toMatchObject({ uid: 0, uname: "" });
+	});
+
 	it("overrides global PAX attributes for one entry only", async () => {
 		const globals = { comment: "global", ["__proto__"]: "data" };
 		const archive = await packTar([
