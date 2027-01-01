@@ -110,12 +110,14 @@ export async function packTar(
 		const body =
 			"body" in entry ? entry.body : (entry as ParsedTarEntryWithData).data;
 
-		if (body instanceof ReadableStream || body instanceof Blob) {
+		if (body instanceof Uint8Array) {
+			writeBody(body);
+		} else if (body instanceof ReadableStream || body instanceof Blob) {
 			await readChunks(body instanceof Blob ? body.stream() : body, writeBody);
 		} else if (body) {
 			let chunk: Uint8Array;
 			try {
-				chunk = body instanceof Uint8Array ? body : await normalizeBody(body);
+				chunk = await normalizeBody(body);
 			} catch {
 				throw new TypeError(
 					`Unsupported content type for entry "${entry.header.name}".`,
