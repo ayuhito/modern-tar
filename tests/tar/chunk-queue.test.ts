@@ -13,18 +13,24 @@ describe("chunk queue", () => {
 		queue.push(Uint8Array.of(1, 2));
 
 		expect(queue.peek(0)).toEqual(new Uint8Array(0));
-		expect(queue.pull(0)).toEqual(new Uint8Array(0));
+		queue.discard(0);
 		expect(queue.peek(3)).toBeNull();
-		expect(queue.pull(3)).toBeNull();
 		expect(queue.available()).toBe(2);
 	});
 
-	it("returns the original chunk when a pull fits its head", () => {
+	it("passes the original chunk to the callback for a whole chunk", () => {
 		const queue = createChunkQueue();
 		const chunk = Uint8Array.of(1, 2, 3);
 		queue.push(chunk);
 
-		expect(queue.pull(chunk.length)).toBe(chunk);
+		expect(queue.peek(chunk.length)).toBe(chunk);
+		expect(
+			queue.pull(chunk.length, (part) => {
+				expect(part).toBe(chunk);
+				return true;
+			}),
+		).toBe(chunk.length);
+		expect(queue.available()).toBe(0);
 	});
 
 	it("feeds available segments until the callback applies backpressure", () => {
@@ -41,7 +47,7 @@ describe("chunk queue", () => {
 
 		expect(fed).toBe(4);
 		expect(segments).toEqual([Uint8Array.of(1, 2), Uint8Array.of(3, 4)]);
-		expect(queue.pull(2)).toEqual(Uint8Array.of(5, 6));
+		expect(queue.peek(2)).toEqual(Uint8Array.of(5, 6));
 	});
 
 	it("feeds only the requested prefix of the final segment", () => {
@@ -57,7 +63,7 @@ describe("chunk queue", () => {
 
 		expect(fed).toBe(3);
 		expect(segments).toEqual([Uint8Array.of(1, 2), Uint8Array.of(3)]);
-		expect(queue.pull(1)).toEqual(Uint8Array.of(4));
+		expect(queue.peek(1)).toEqual(Uint8Array.of(4));
 	});
 
 	it("resumes from a partial head across backpressure and fragmented reads", () => {
@@ -73,7 +79,7 @@ describe("chunk queue", () => {
 		});
 
 		expect(fed).toBe(2);
-		expect(queue.pull(2)).toEqual(Uint8Array.of(4, 5));
+		expect(queue.peek(2)).toEqual(Uint8Array.of(4, 5));
 	});
 
 	it("feeds nothing for a zero-byte request", () => {

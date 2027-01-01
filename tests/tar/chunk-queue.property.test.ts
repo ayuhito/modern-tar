@@ -6,6 +6,20 @@ import { createChunkQueue } from "../../src/tar/chunk-queue";
 const queueCapacity = 256;
 const initialChunks = 200;
 
+const expectPull = (
+	queue: ReturnType<typeof createChunkQueue>,
+	requested: number,
+	expected: Uint8Array,
+) => {
+	const bytes: number[] = [];
+	const fed = queue.pull(requested, (part) => {
+		bytes.push(...part);
+		return true;
+	});
+	expect(fed).toBe(expected.length);
+	expect(Uint8Array.from(bytes)).toEqual(expected);
+};
+
 describe("chunk queue properties", () => {
 	it("behaves like one contiguous byte sequence", () =>
 		hegel.test((tc) => {
@@ -21,7 +35,7 @@ describe("chunk queue properties", () => {
 			// Chunk boundaries are an implementation detail. This model concatenates
 			// every pushed chunk, then applies the same operations to the remaining
 			// bytes: peek reads without consuming, pull reads and consumes, and discard
-			// only consumes. Requests past the end return null without consuming.
+			// only consumes. Pull stops at the last available byte.
 			let model = Uint8Array.from(chunks.flatMap((chunk) => Array.from(chunk)));
 			for (const chunk of chunks) queue.push(Uint8Array.from(chunk));
 
@@ -31,10 +45,9 @@ describe("chunk queue properties", () => {
 						requested <= model.length ? model.slice(0, requested) : null;
 					expect(queue.peek(requested)).toEqual(expected);
 				} else if (index % 3 === 1) {
-					const expected =
-						requested <= model.length ? model.slice(0, requested) : null;
-					expect(queue.pull(requested)).toEqual(expected);
-					if (expected) model = model.slice(requested);
+					const expected = model.slice(0, requested);
+					expectPull(queue, requested, expected);
+					model = model.slice(expected.length);
 				} else {
 					const discarded = requested % (model.length + 1);
 					queue.discard(discarded);
@@ -67,10 +80,11 @@ describe("chunk queue properties", () => {
 				for (const byte of scenario.subarray(0, initialChunks)) {
 					queue.push(Uint8Array.of(byte));
 				}
-				expect(queue.pull(consume)).toEqual(
+				expect(queue.peek(consume)).toEqual(
 					Uint8Array.from(scenario.subarray(0, consume)),
 				);
 
+				queue.discard(consume);
 				for (const byte of scenario.subarray(initialChunks)) {
 					queue.push(Uint8Array.of(byte));
 				}
@@ -78,13 +92,14 @@ describe("chunk queue properties", () => {
 				const expected = Uint8Array.from(scenario.subarray(consume));
 				expect(queue.peek(expected.length)).toEqual(expected);
 				expect(queue.available()).toBe(expected.length);
-				expect(queue.pull(expected.length)).toEqual(expected);
+				expectPull(queue, expected.length, expected);
 				expect(queue.available()).toBe(0);
 
 				queue.push(Uint8Array.from(afterReset));
-				expect(queue.pull(afterReset.length)).toEqual(
+				expect(queue.peek(afterReset.length)).toEqual(
 					Uint8Array.from(afterReset),
 				);
+				queue.discard(afterReset.length);
 				expect(queue.available()).toBe(0);
 			}
 		}));
