@@ -13,7 +13,8 @@ export function writeString(
 	let sum = 0;
 
 	// Copy ASCII directly, but leave Unicode truncation to TextEncoder.
-	for (let i = 0; i < value.length && i < size; i++) {
+	const end = Math.min(value.length, size);
+	for (let i = 0; i < end; i++) {
 		const charCode = value.charCodeAt(i);
 		if (charCode > 0x7f) {
 			const { written } = encoder.encodeInto(
